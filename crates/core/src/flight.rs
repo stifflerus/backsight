@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{Error, Real, Shot, Vec3};
+
+/// The projectile at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample<R> {
+    /// Time since leaving the muzzle.
+    pub time_s: R,
+    /// Position relative to the line of sight.
+    pub position_m: Vec3<R>,
+    /// Velocity relative to the ground.
+    pub velocity_mps: Vec3<R>,
+    /// Speed through the air as a multiple of the local speed of sound.
+    pub mach: R,
+}
+
+impl<R: Real> Sample<R> {
+    /// Speed relative to the ground.
+    pub fn speed_mps(&self) -> R {
+        self.velocity_mps.norm()
+    }
+    /// Kinetic energy for a projectile of the given mass.
+    pub fn energy_j(&self, mass_kg: R) -> R {
+        let v = self.speed_mps();
+        R::from_f64(0.5) * mass_kg * v * v
+    }
+    /// Momentum for a projectile of the given mass.
+    pub fn momentum_kg_mps(&self, mass_kg: R) -> R {
+        mass_kg * self.speed_mps()
+    }
+    /// Angle to aim **up** to hit the line of sight here. `None` at the muzzle.
+    pub fn elevation_correction_rad(&self) -> Option<R> {
+        self.correction(self.position_m.y)
+    }
+    /// Angle to aim **right** to hit the line of sight here. `None` at the muzzle.
+    pub fn windage_correction_rad(&self) -> Option<R> {
+        self.correction(self.position_m.z)
+    }
+    fn correction(&self, offset: R) -> Option<R> {
+        let x = self.position_m.x;
+        (x > R::zero()).then(|| -offset.atan2(x))
+    }
+}
+
+/// A point on the trajectory to look for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event<R> {
+    /// A distance along the line of sight, in metres.
+    Distance(R),
+    /// A time since leaving the muzzle, in seconds.
+    Time(R),
+    /// The highest point above the line of sight.
+    MaxOrdinate,
+    /// The highest point above the ground (the same, for a level shot).
+    Apex,
+    /// Rising through the line of sight: the near zero.
+    RisingThroughSight,
+    /// Falling through the line of sight: the far zero.
+    FallingThroughSight,
+    /// Slowing through a Mach number. Around 1.2 is the start of transonic flight.
+    MachBelow(R),
+    /// Falling to a height relative to the sight, measured vertically, in metres.
+    FallingToHeight(R),
+}
+
+#[derive(Clone, Copy)]
+struct State<R> {
+    time: R,
+    position: Vec3<R>,
+    velocity: Vec3<R>,
+    acceleration: Vec3<R>,
+}
+
+/// A projectile in flight.
+///
+/// Each call to [`advance_to`](Self::advance_to) carries on from where the last
+/// one ended, so several points can be found in a single pass.
+#[derive(Clone)]
+pub struct Flight<'a, R> {
+    shot: Shot<'a, R>,
+    gravity: Vec3<R>,
+    sin_look: R,
+    cos_look: R,
+    /// The wind for the current step, and its place in `shot.wind`.
+    wind: Vec3<R>,
+    wind_index: usize,
+    start: State<R>,
+    end: State<R>,
+    /// How far through the current step we are, from 0 to 1.
+    progress: R,
+}
+
+impl<'a, R: Real> Flight<'a, R> {
+    /// `shot` must already be validated.
+    pub(crate) fn new(shot: Shot<'a, R>) -> Self {
+        let zero = R::zero();
+        let none = Vec3::new(zero, zero, zero);
+        let v = shot.muzzle_velocity_mps;
+        let level = v * shot.elevation_rad.cos();
+        let start = State {
+            time: zero,
+            position: Vec3::new(zero, -shot.sight_height_m, zero),
+            velocity: Vec3::new(
+                level * shot.azimuth_rad.cos(),
+                v * shot.elevation_rad.sin(),
+                level * shot.azimuth_rad.sin(),
+            ),
+            acceleration: none,
+        };
+        let mut flight = Self {
+            gravity: shot.level_to_sight(zero, -shot.gravity_mps2, zero),
+            sin_look: shot.look_angle_rad.sin(),
+            cos_look: shot.look_angle_rad.cos(),
+            wind: none,
+            wind_index: 0,
+            start,
+            end: start,
+            progress: R::from_f64(1.0),
+            shot,
+        };
+        flight.load_wind();
+        flight.end.acceleration = flight.acceleration(start.position, start.velocity).0;
+        flight.start = flight.end;
+        flight
+    }
+
+    /// Carries on to the next occurrence of an event.
+    ///
+    /// If this fails with [`Error::NotReached`], the flight has been used up.
+    pub fn advance_to(&mut self, event: Event<R>) -> Result<Sample<R>, Error> {
+        let one = R::from_f64(1.0);
+        let zero = R::zero();
+        if let Event::Distance(x) | Event::Time(x) | Event::MachBelow(x) | Event::FallingToHeight(x) =
+            event
+            && !x.is_finite()
+        {
+            return Err(Error::InvalidInput("event"));
+        }
+        // `gap` is below zero before the event and zero or more after it.
+        let mut before = self.gap(event, &self.interpolate(self.progress));
+        // Distances and times are places, not crossings: being there counts.
+        if matches!(event, Event::Distance(_) | Event::Time(_)) {
+            if before == zero {
+                return Ok(self.sample(self.progress));
+            }
+            if before > zero {
+                return Err(Error::InvalidInput("event is behind the projectile"));
+            }
+        }
+        loop {
+            let after = self.gap(event, &self.end);
+            if before < zero && after >= zero {
+                let (mut lo, mut hi) = (self.progress, one);
+                // Halving ends when no number lies between the two bounds.
+                for _ in 0..64 {
+                    let mid = (lo + hi) * R::from_f64(0.5);
+                    if !(mid > lo && mid < hi) {
+                        break;
+                    }
+                    if self.gap(event, &self.interpolate(mid)) < zero {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                self.progress = hi;
+                return Ok(self.sample(hi));
+            }
+            if self.end.time >= self.shot.max_time_s {
+                self.progress = one;
+                return Err(Error::NotReached);
+            }
+            self.step();
+            before = after;
+        }
+    }
+
+    fn gap(&self, event: Event<R>, s: &State<R>) -> R {
+        match event {
+            Event::Distance(x) => s.position.x - x,
+            Event::Time(t) => s.time - t,
+            Event::MaxOrdinate => -s.velocity.y,
+            Event::Apex => -self.vertical(s.velocity),
+            Event::RisingThroughSight => s.position.y,
+            Event::FallingThroughSight => -s.position.y,
+            Event::MachBelow(m) => m - self.acceleration(s.position, s.velocity).1,
+            Event::FallingToHeight(h) => h - self.vertical(s.position),
+        }
+    }
+
+    /// The true vertical part of a line-of-sight vector.
+    fn vertical(&self, v: Vec3<R>) -> R {
+        v.x * self.sin_look + v.y * self.cos_look
+    }
+
+    fn load_wind(&mut self) {
+        if let Some(w) = self.shot.wind.get(self.wind_index) {
+            self.wind = self.shot.level_to_sight(w.tail_mps, w.up_mps, w.right_mps);
+        }
+    }
+
+    /// Acceleration and Mach number.
+    fn acceleration(&self, position: Vec3<R>, velocity: Vec3<R>) -> (Vec3<R>, R) {
+        let (density, sound) = self.shot.atmosphere.at_height(self.vertical(position));
+        let through_air = velocity - self.wind;
+        let speed = through_air.norm();
+        let mach = speed / sound;
+        let slowing = density * self.shot.drag.factor(speed, mach);
+        (self.gravity - through_air * slowing, mach)
+    }
+
+    /// Takes one fourth-order Runge-Kutta step.
+    fn step(&mut self) {
+        let c = R::from_f64;
+        let s0 = self.end;
+        let mut a0 = s0.acceleration;
+
+        // Move on to the wind at this distance.
+        let last = self.shot.wind.len().saturating_sub(1);
+        let previous = self.wind_index;
+        while self.wind_index < last && s0.position.x >= self.shot.wind[self.wind_index].until_m {
+            self.wind_index += 1;
+        }
+        if self.wind_index != previous {
+            self.load_wind();
+            a0 = self.acceleration(s0.position, s0.velocity).0;
+        }
+
+        // The time cap only matters when almost stationary, near a steep apex.
+        let mut h = (self.shot.step_m / s0.velocity.norm().max(c(1.0))).min(c(0.05));
+        // End the step where the wind changes, so the change is not smeared.
+        if self.wind_index < last && s0.velocity.x > c(0.0) {
+            let to_boundary = self.shot.wind[self.wind_index].until_m - s0.position.x;
+            h = h.min((to_boundary / s0.velocity.x).max(h * c(0.02)));
+        }
+
+        let half = h * c(0.5);
+        let v1 = s0.velocity;
+        let v2 = v1 + a0 * half;
+        let a1 = self.acceleration(s0.position + v1 * half, v2).0;
+        let v3 = v1 + a1 * half;
+        let a2 = self.acceleration(s0.position + v2 * half, v3).0;
+        let v4 = v1 + a2 * h;
+        let a3 = self.acceleration(s0.position + v3 * h, v4).0;
+        let sixth = h / c(6.0);
+        let position = s0.position + (v1 + (v2 + v3) * c(2.0) + v4) * sixth;
+        let velocity = v1 + (a0 + (a1 + a2) * c(2.0) + a3) * sixth;
+
+        self.start = State {
+            acceleration: a0,
+            ..s0
+        };
+        self.end = State {
+            time: s0.time + h,
+            position,
+            velocity,
+            acceleration: self.acceleration(position, velocity).0,
+        };
+        self.progress = c(0.0);
+    }
+
+    /// The state part-way through the current step, by cubic interpolation.
+    fn interpolate(&self, u: R) -> State<R> {
+        let (s, e) = (&self.start, &self.end);
+        if u >= R::from_f64(1.0) {
+            return *e;
+        }
+        let h = e.time - s.time;
+        let cubic = |p0: Vec3<R>, d0: Vec3<R>, p1: Vec3<R>, d1: Vec3<R>| {
+            // Built up from p0, which keeps rounding error small.
+            let c = R::from_f64;
+            let rise = p1 - p0;
+            let b = rise * c(3.0) - (d0 * c(2.0) + d1) * h;
+            let a = (d0 + d1) * h - rise * c(2.0);
+            p0 + (d0 * h + (b + a * u) * u) * u
+        };
+        State {
+            time: s.time + h * u,
+            position: cubic(s.position, s.velocity, e.position, e.velocity),
+            velocity: cubic(s.velocity, s.acceleration, e.velocity, e.acceleration),
+            acceleration: s.acceleration + (e.acceleration - s.acceleration) * u,
+        }
+    }
+
+    fn sample(&self, u: R) -> Sample<R> {
+        let s = self.interpolate(u);
+        Sample {
+            time_s: s.time,
+            position_m: s.position,
+            velocity_mps: s.velocity,
+            mach: self.acceleration(s.position, s.velocity).1,
+        }
+    }
+}
+
+/// Samples at evenly spaced distances. Stops after the first failure.
+#[derive(Clone)]
+pub struct RangeTable<'a, R> {
+    flight: Flight<'a, R>,
+    start: R,
+    end: R,
+    step: R,
+    row: u32,
+    done: bool,
+}
+
+impl<'a, R: Real> RangeTable<'a, R> {
+    pub(crate) fn new(flight: Flight<'a, R>, start: R, end: R, step: R) -> Self {
+        Self {
+            flight,
+            start,
+            end,
+            step,
+            row: 0,
+            done: false,
+        }
+    }
+}
+
+impl<R: Real> Iterator for RangeTable<'_, R> {
+    type Item = Result<Sample<R>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // Multiplying rather than adding up steps avoids drift.
+        let distance = self.start + self.step * R::from_f64(self.row as f64);
+        // A sliver of slack, so that rounding does not drop the last row.
+        if self.done || distance > self.end + self.step * R::from_f64(1e-3) {
+            return None;
+        }
+        self.row += 1;
+        let result = self.flight.advance_to(Event::Distance(distance));
+        self.done = result.is_err();
+        Some(result)
+    }
+}

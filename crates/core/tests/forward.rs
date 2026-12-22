@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Checks of the forward model against exact answers and finer steps.
+use backsight_core::*;
+
+const FLAT: &[(f32, f32)] = &[(0.0, 0.5)];
+
+fn close(a: f64, b: f64, tolerance: f64) {
+    assert!((a - b).abs() <= tolerance, "{a} vs {b}");
+}
+
+fn rifle<R: Real>() -> Shot<'static, R> {
+    let c = R::from_f64;
+    let mut s = Shot::new(
+        Drag::table(&G7, BallisticCoefficient::from_lb_in2(c(0.3))),
+        c(823.0),
+        Atmosphere::icao(c(0.0)).unwrap(),
+    );
+    s.sight_height_m = c(0.05);
+    s
+}
+
+#[test]
+fn vacuum_matches_parabola() {
+    let mut s = Shot::new(Drag::None, 300.0, Atmosphere::icao(0.0).unwrap());
+    s.elevation_rad = 0.5;
+    let (vx, vy, g) = (300.0 * 0.5_f64.cos(), 300.0 * 0.5_f64.sin(), s.gravity_mps2);
+    let mut f = s.fly().unwrap();
+    let p = f.advance_to(Event::Distance(1000.0)).unwrap();
+    let t = 1000.0 / vx;
+    close(p.time_s, t, 1e-9);
+    close(p.position_m.y, vy * t - g * t * t / 2.0, 1e-8);
+    let top = f.advance_to(Event::Apex).unwrap();
+    close(top.time_s, vy / g, 1e-9);
+    close(top.position_m.y, vy * vy / (2.0 * g), 1e-8);
+    let end = f.advance_to(Event::FallingThroughSight).unwrap();
+    close(end.position_m.x, 2.0 * vx * vy / g, 1e-6);
+}
+
+#[test]
+fn constant_drag_matches_exact_solution() {
+    // Without gravity, v = v0 exp(-k x), and a crosswind drifts the projectile
+    // by w (t - x / v0) in the frame moving with the air.
+    let table = DragTable::new(FLAT).unwrap();
+    let air = Atmosphere::from_density(1.2, 340.0).unwrap();
+    let mut s = Shot::new(
+        Drag::table(&table, BallisticCoefficient::from_kg_m2(200.0)),
+        800.0,
+        air,
+    );
+    s.gravity_mps2 = 0.0;
+    let k = 1.2 * core::f64::consts::PI / 8.0 * 0.5 / 200.0;
+    let p = s.at_distance(1000.0).unwrap();
+    close(p.speed_mps(), 800.0 * (-k * 1000.0).exp(), 1e-6);
+    close(p.time_s, ((k * 1000.0).exp() - 1.0) / (k * 800.0), 1e-8);
+
+    let wind = [WindSegment {
+        until_m: 1e4,
+        tail_mps: 0.0,
+        up_mps: 0.0,
+        right_mps: 5.0,
+    }];
+    s.wind = &wind;
+    let p = s.at_distance(1000.0).unwrap();
+    close(p.position_m.z, 5.0 * (p.time_s - 1000.0 / 800.0), 1e-6);
+}
+
+#[test]
+fn step_and_precision_errors_meet_targets() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(100.0, 0.0).unwrap();
+    let mut fine = s;
+    fine.step_m = 0.02;
+    let reference = fine.at_distance(1000.0).unwrap().position_m.y;
+    let normal = s.at_distance(1000.0).unwrap().position_m.y;
+
+    let mut single = rifle::<f32>();
+    single.elevation_rad = single.zero_elevation(100.0, 0.0).unwrap();
+    let single = single.at_distance(1000.0).unwrap().position_m.y as f64;
+    // Metres at 1000 m are the same number as mil.
+    println!(
+        "f64 error {:.2e} mil, f32 error {:.2e} mil",
+        normal - reference,
+        single - reference
+    );
+    close(normal, reference, 0.01);
+    close(single, reference, 0.05);
+}
+
+#[test]
+fn zero_is_on_the_line_of_sight() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
+    close(s.at_distance(200.0).unwrap().position_m.y, 0.0, 1e-9);
+    let mut f = s.fly().unwrap();
+    let near = f.advance_to(Event::RisingThroughSight).unwrap();
+    let top = f.advance_to(Event::MaxOrdinate).unwrap();
+    let far = f.advance_to(Event::FallingThroughSight).unwrap();
+    assert!(near.position_m.x < top.position_m.x && top.position_m.x < 200.0);
+    close(far.position_m.x, 200.0, 1e-5);
+    let mach = f.advance_to(Event::MachBelow(1.2)).unwrap();
+    close(mach.mach, 1.2, 1e-6);
+}
+
+#[test]
+fn wind_direction_and_segments() {
+    let mut s = rifle::<f64>();
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let whole = [WindSegment::blowing_from(1000.0, 5.0, quarter)];
+    let split = [
+        WindSegment::blowing_from(333.3, 5.0, quarter),
+        WindSegment::blowing_from(1000.0, 5.0, quarter),
+    ];
+    let near = [
+        WindSegment::blowing_from(333.3, 5.0, quarter),
+        WindSegment::blowing_from(1000.0, 0.0, 0.0),
+    ];
+    let far = [
+        WindSegment::blowing_from(333.3, 0.0, 0.0),
+        WindSegment::blowing_from(1000.0, 5.0, quarter),
+    ];
+    let mut drift = |w| {
+        s.wind = w;
+        s.at_distance(1000.0).unwrap().position_m.z
+    };
+    let all = drift(&whole);
+    assert!(all < 0.0, "wind from the right pushes left");
+    close(drift(&split), all, 1e-5);
+    close(drift(&near) + drift(&far), all, 1e-3);
+}
+
+#[test]
+fn inclined_shots_hit_high() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(100.0, 0.0).unwrap();
+    let level = s.at_distance(600.0).unwrap().position_m.y;
+    for angle in [-0.5, 0.5] {
+        s.look_angle_rad = angle;
+        assert!(s.at_distance(600.0).unwrap().position_m.y > level);
+    }
+}
+
+#[test]
+fn atmosphere_values() {
+    let a = Atmosphere::<f64>::icao(0.0).unwrap();
+    close(a.density_kg_m3(), 1.225, 1e-4);
+    close(a.sound_speed_mps(), 340.29, 0.01);
+    let high = Atmosphere::<f64>::icao(2000.0).unwrap();
+    close(high.density_kg_m3(), 1.0065, 2e-4); // published ICAO value
+    let (density, sound) = a.at_height(2000.0);
+    close(density, high.density_kg_m3(), 1e-4);
+    close(sound, high.sound_speed_mps(), 1e-3);
+    // The preset uses the published historical density, which is about 0.05 %
+    // above what the modern gas constants give for the same conditions.
+    let metro = Atmosphere::<f64>::army_standard_metro();
+    let same = Atmosphere::from_station_pressure(99_991.8, 288.15, 0.78).unwrap();
+    close(metro.density_kg_m3(), same.density_kg_m3(), 1e-3);
+    close(metro.sound_speed_mps(), same.sound_speed_mps(), 0.2);
+}
+
+#[test]
+fn banded_bc_with_equal_bands_changes_nothing() {
+    let bc = BallisticCoefficient::from_lb_in2(0.3);
+    let bands = [
+        BcBand {
+            min_speed_mps: 600.0,
+            bc,
+        },
+        BcBand {
+            min_speed_mps: 0.0,
+            bc,
+        },
+    ];
+    let mut s = rifle::<f64>();
+    let one = s.at_distance(800.0).unwrap();
+    s.drag = Drag::Banded(G7, &bands);
+    assert_eq!(one, s.at_distance(800.0).unwrap());
+}
+
+#[test]
+fn bad_input_is_an_error() {
+    let mut s = rifle::<f64>();
+    assert_eq!(s.zero_elevation(50_000.0, 0.0), Err(Error::Unreachable));
+    s.muzzle_velocity_mps = f64::NAN;
+    assert_eq!(
+        s.at_distance(100.0),
+        Err(Error::InvalidInput("muzzle_velocity_mps"))
+    );
+    assert!(Atmosphere::from_station_pressure(29.92, 288.0, 0.5).is_err());
+    assert!(DragTable::new(&[(1.0, 0.3), (0.5, 0.2)]).is_err());
+}
+
+#[test]
+fn range_table_includes_both_ends() {
+    let rows: Vec<_> = rifle::<f32>()
+        .range_table(0.0, 1000.0, 100.0)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(rows.len(), 11);
+    assert!((rows[10].position_m.x - 1000.0).abs() < 1e-3);
+}
