@@ -15,6 +15,8 @@ pub trait Real:
 {
     /// Angular tolerance, in radians, that iterative solves aim for.
     const ANGLE_TOLERANCE: f64;
+    /// The gap between 1 and the next larger number of this precision.
+    const EPSILON: f64;
 
     /// Converts a constant.
     fn from_f64(value: f64) -> Self;
@@ -34,6 +36,8 @@ pub trait Real:
     fn exp(self) -> Self;
     /// `self` raised to `power`.
     fn powf(self, power: Self) -> Self;
+    /// Natural logarithm.
+    fn ln(self) -> Self;
 
     /// Zero.
     fn zero() -> Self {
@@ -54,9 +58,10 @@ pub trait Real:
 }
 
 macro_rules! impl_real {
-    ($t:ty, $tol:expr, $sqrt:ident, $sin:ident, $cos:ident, $atan2:ident, $exp:ident, $pow:ident) => {
+    ($t:ty, $tol:expr, $sqrt:ident, $sin:ident, $cos:ident, $atan2:ident, $exp:ident, $pow:ident, $ln:ident) => {
         impl Real for $t {
             const ANGLE_TOLERANCE: f64 = $tol;
+            const EPSILON: f64 = <$t>::EPSILON as f64;
             fn from_f64(value: f64) -> Self {
                 value as $t
             }
@@ -84,9 +89,12 @@ macro_rules! impl_real {
             fn powf(self, power: Self) -> Self {
                 libm::$pow(self, power)
             }
+            fn ln(self) -> Self {
+                libm::$ln(self)
+            }
         }
     };
 }
 
-impl_real!(f32, 1e-7, sqrtf, sinf, cosf, atan2f, expf, powf);
-impl_real!(f64, 1e-12, sqrt, sin, cos, atan2, exp, pow);
+impl_real!(f32, 1e-7, sqrtf, sinf, cosf, atan2f, expf, powf, logf);
+impl_real!(f64, 1e-12, sqrt, sin, cos, atan2, exp, pow, log);
