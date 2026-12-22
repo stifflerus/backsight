@@ -141,7 +141,7 @@ impl<'a, R: Real> Flight<'a, R> {
         // Distances and times are places, not crossings: being there counts.
         if matches!(event, Event::Distance(_) | Event::Time(_)) {
             if before == zero {
-                return Ok(self.sample(self.progress));
+                return Ok(self.sample_at(event, self.progress));
             }
             if before > zero {
                 return Err(Error::InvalidInput("event is behind the projectile"));
@@ -164,7 +164,7 @@ impl<'a, R: Real> Flight<'a, R> {
                     }
                 }
                 self.progress = hi;
-                return Ok(self.sample(hi));
+                return Ok(self.sample_at(event, hi));
             }
             if self.end.time >= self.shot.max_time_s {
                 self.progress = one;
@@ -185,6 +185,51 @@ impl<'a, R: Real> Flight<'a, R> {
             Event::FallingThroughSight => -s.position.y,
             Event::MachBelow(m) => m - self.acceleration(s.position, s.velocity).1,
             Event::FallingToHeight(h) => h - self.vertical(s.position),
+        }
+    }
+
+    /// How fast `gap` grows with time.
+    fn gap_rate(&self, event: Event<R>, s: &State<R>) -> R {
+        let (v, a) = (s.velocity, s.acceleration);
+        match event {
+            Event::Distance(_) => v.x,
+            Event::Time(_) => R::from_f64(1.0),
+            Event::MaxOrdinate => -a.y,
+            Event::Apex => -self.vertical(a),
+            Event::RisingThroughSight => v.y,
+            Event::FallingThroughSight => -v.y,
+            // Ignores the slow change in the speed of sound with height.
+            Event::MachBelow(_) => {
+                let w = v - self.wind;
+                let sound = self.shot.atmosphere.at_height(self.vertical(s.position)).1;
+                -(w.x * a.x + w.y * a.y + w.z * a.z) / (w.norm() * sound)
+            }
+            Event::FallingToHeight(_) => -self.vertical(v),
+        }
+    }
+
+    /// The sample where `event` happens, `u` of the way through the step.
+    ///
+    /// Halving finds where the event happens, but the result carries no
+    /// information on how that place moves when the inputs change. One Newton
+    /// step in time puts it back: its size is next to nothing, but in [`Dual`]
+    /// arithmetic it makes the derivatives those of the event itself.
+    ///
+    /// [`Dual`]: crate::Dual
+    fn sample_at(&self, event: Event<R>, u: R) -> Sample<R> {
+        let mut s = self.interpolate(u);
+        let rate = self.gap_rate(event, &s);
+        if rate.abs() > R::zero() && rate.is_finite() {
+            let dt = -self.gap(event, &s) / rate;
+            s.time = s.time + dt;
+            s.position = s.position + s.velocity * dt;
+            s.velocity = s.velocity + s.acceleration * dt;
+        }
+        Sample {
+            time_s: s.time,
+            position_m: s.position,
+            velocity_mps: s.velocity,
+            mach: self.acceleration(s.position, s.velocity).1,
         }
     }
 
@@ -279,16 +324,6 @@ impl<'a, R: Real> Flight<'a, R> {
             position: cubic(s.position, s.velocity, e.position, e.velocity),
             velocity: cubic(s.velocity, s.acceleration, e.velocity, e.acceleration),
             acceleration: s.acceleration + (e.acceleration - s.acceleration) * u,
-        }
-    }
-
-    fn sample(&self, u: R) -> Sample<R> {
-        let s = self.interpolate(u);
-        Sample {
-            time_s: s.time,
-            position_m: s.position,
-            velocity_mps: s.velocity,
-            mach: self.acceleration(s.position, s.velocity).1,
         }
     }
 }

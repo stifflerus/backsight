@@ -56,8 +56,7 @@ impl<R: Real> Atmosphere<R> {
         temperature_k: R,
         humidity: R,
     ) -> Result<Self, Error> {
-        let ratio = icao_temperature(altitude_m)? / R::from_f64(288.15);
-        let station = pressure_pa * ratio.powf(R::from_f64(PRESSURE_EXPONENT));
+        let station = station_pressure(pressure_pa, altitude_m)?;
         Self::from_station_pressure(station, temperature_k, humidity)
     }
 
@@ -116,6 +115,12 @@ impl<R: Real> Atmosphere<R> {
             self.sound_speed_mps * ratio.sqrt(),
         )
     }
+}
+
+/// Station pressure from sea-level-corrected pressure and altitude.
+pub(crate) fn station_pressure<R: Real>(sea_level_pa: R, altitude_m: R) -> Result<R, Error> {
+    let ratio = icao_temperature(altitude_m)? / R::from_f64(288.15);
+    Ok(sea_level_pa * ratio.powf(R::from_f64(PRESSURE_EXPONENT)))
 }
 
 fn icao_temperature<R: Real>(altitude_m: R) -> Result<R, Error> {

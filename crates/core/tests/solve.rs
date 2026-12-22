@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Checks of the constraint solver: the use cases in REQUIREMENTS.md §3,
+//! status classification, failures, and uncertainty against Monte Carlo.
+use backsight_core::*;
+
+fn close(a: f64, b: f64, tolerance: f64) {
+    assert!((a - b).abs() <= tolerance, "{a} vs {b}");
+}
+
+fn rel(a: f64, b: f64, tolerance: f64) {
+    assert!(((a - b) / b).abs() <= tolerance, "{a} vs {b}");
+}
+
+const BC: f64 = 0.300 * 703.069_58; // G7 0.300 lb/in², in kg/m²
+
+/// The truth used to make synthetic data: zeroed at 100 yd.
+fn truth<R: Real>() -> Shot<'static, R> {
+    let c = R::from_f64;
+    let mut s = Shot::new(
+        Drag::table(&G7, BallisticCoefficient::from_kg_m2(c(BC))),
+        c(823.0),
+        Atmosphere::icao(c(0.0)).unwrap(),
+    );
+    s.sight_height_m = c(0.05);
+    s.elevation_rad = s.zero_elevation(c(units::yards(100.0)), R::zero()).unwrap();
+    s
+}
+
+fn drop_at(shot: &Shot<f64>, distance: f64) -> Observation<f64> {
+    let at = Event::Distance(distance);
+    let value = shot
+        .at_distance(distance)
+        .unwrap()
+        .elevation_correction_rad()
+        .unwrap();
+    Observation::new(at, Measure::ElevationCorrectionRad, value)
+}
+
+/// A shot that starts from wrong values, for the solver to correct.
+fn wrong() -> Shot<'static, f64> {
+    let mut s = truth::<f64>();
+    s.elevation_rad = 0.0;
+    s.muzzle_velocity_mps = 780.0;
+    s.drag = Drag::table(&G7, BallisticCoefficient::from_kg_m2(180.0));
+    s
+}
+
+#[test]
+fn u1_zeroing_matches_forward_model() {
+    let mut s = truth::<f64>();
+    let expected = s.elevation_rad;
+    s.elevation_rad = 0.0;
+    let obs = [Observation::zero(units::yards(100.0))];
+    let unknowns = [Unknown::new(Quantity::ElevationRad)];
+    let mut p = Problem::new(s);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Determined);
+    close(sol.estimates()[0].value, expected, 1e-10);
+    // The zero's 0.1 mil default σ becomes the elevation's.
+    rel(sol.estimates()[0].sigma, 1e-4, 0.01);
+    assert!(sol.residuals()[0].default_sigma);
+    // The solved shot is usable as is, and the prediction carries σ.
+    let far = sol
+        .shot()
+        .unwrap()
+        .at_distance(units::yards(1000.0))
+        .unwrap();
+    let pred = sol
+        .predict(Event::Distance(units::yards(1000.0)), Measure::HeightM)
+        .unwrap();
+    close(pred.value, far.position_m.y, 1e-9);
+    rel(pred.sigma, 1e-4 * units::yards(1000.0), 0.02);
+}
+
+#[test]
+fn u2_u3_recover_bc_and_muzzle_velocity() {
+    let t = truth::<f64>();
+    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    for y in [300.0, 600.0, 800.0, 1000.0] {
+        obs.push(drop_at(&t, units::yards(y)));
+    }
+    // U2: BC.
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut s = wrong();
+    s.muzzle_velocity_mps = 823.0;
+    let mut p = Problem::new(s);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Overdetermined);
+    rel(sol.estimates()[1].value, BC, 1e-6); // Q3 asks for 0.1 %
+    // U3: muzzle velocity.
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    let mut s = wrong();
+    s.drag = t.drag;
+    p.shot = s;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    rel(sol.estimates()[1].value, 823.0, 1e-6);
+    // Both at once, from far off.
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    p.shot = wrong();
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    rel(sol.estimates()[1].value, 823.0, 1e-6);
+    rel(sol.estimates()[2].value, BC, 1e-6);
+    assert!(sol.correlation(1, 2) < -0.95, "{}", sol.correlation(1, 2));
+    assert!(sol.worst().unwrap().normalized().abs() < 1e-4);
+}
+
+#[test]
+fn u4_velocities_at_two_distances() {
+    let t = truth::<f64>();
+    let speed = |d: f64| {
+        Observation::new(
+            Event::Distance(d),
+            Measure::SpeedMps,
+            t.at_distance(d).unwrap().speed_mps(),
+        )
+    };
+    let obs = [speed(5.0), speed(500.0)];
+    let unknowns = [
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut s = wrong();
+    s.elevation_rad = t.elevation_rad;
+    let mut p = Problem::new(s);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Determined);
+    rel(sol.estimates()[0].value, 823.0, 1e-6);
+    rel(sol.estimates()[1].value, BC, 1e-5);
+}
+
+#[test]
+fn u5_chronograph_away_from_the_muzzle() {
+    let obs = [Observation::new(Event::Distance(3.0), Measure::SpeedMps, 820.0).with_sigma(0.5)];
+    let unknowns = [Unknown::new(Quantity::MuzzleVelocityMps)];
+    let mut p = Problem::new(truth::<f64>());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    let v0 = sol.estimates()[0].value;
+    assert!(v0 > 820.0 && v0 < 822.0, "{v0}");
+    close(
+        sol.shot().unwrap().at_distance(3.0).unwrap().speed_mps(),
+        820.0,
+        1e-6,
+    );
+    rel(sol.estimates()[0].sigma, 0.5, 0.01);
+}
+
+#[test]
+fn u6_low_and_high_arcs() {
+    // A pistol-like load, so that the high arc is quick to compute.
+    let mut s = Shot::new(
+        Drag::table(&G1, BallisticCoefficient::from_lb_in2(0.15)),
+        350.0,
+        Atmosphere::icao(0.0).unwrap(),
+    );
+    s.max_time_s = 120.0;
+    let obs = [Observation::new(
+        Event::Distance(400.0),
+        Measure::HeightM,
+        0.0,
+    )];
+    let unknowns = [Unknown::new(Quantity::ElevationRad)];
+    let mut p = Problem::new(s);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let low = p.solve().unwrap().estimates()[0].value;
+    p.arc = Arc::High;
+    let high = p.solve().unwrap().estimates()[0].value;
+    assert!(low > 0.0 && low < 0.2, "{low}");
+    assert!(high > 1.4 && high < 1.57, "{high}");
+    for e in [low, high] {
+        let mut check = s;
+        check.elevation_rad = e;
+        close(check.at_distance(400.0).unwrap().position_m.y, 0.0, 1e-6);
+    }
+    // Far beyond what the load can reach.
+    let obs = [Observation::new(
+        Event::Distance(1000.0),
+        Measure::HeightM,
+        5000.0,
+    )];
+    p.observations = &obs;
+    p.arc = Arc::Low;
+    assert_eq!(p.solve().err(), Some(Error::Unreachable));
+}
+
+#[test]
+fn u7_crosswind_from_drift() {
+    let mut t = truth::<f64>();
+    let wind = [WindSegment::blowing_from(
+        1e4,
+        4.0,
+        -core::f64::consts::FRAC_PI_2,
+    )];
+    t.wind = &wind;
+    let d = units::yards(600.0);
+    let drift = t.at_distance(d).unwrap().windage_correction_rad().unwrap();
+    let obs = [Observation::new(
+        Event::Distance(d),
+        Measure::WindageCorrectionRad,
+        drift,
+    )];
+    let unknowns = [Unknown::new(Quantity::CrosswindMps)];
+    let mut p = Problem::new(truth::<f64>());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    close(sol.estimates()[0].value, 4.0, 1e-6);
+    // 0.1 mil at 600 yd is about a quarter of a metre per second.
+    let sigma = sol.estimates()[0].sigma;
+    assert!(sigma > 0.1 && sigma < 0.5, "{sigma}");
+}
+
+#[test]
+fn u10_one_drop_leaves_bc_and_velocity_free() {
+    let t = truth::<f64>();
+    let obs = [
+        Observation::zero(units::yards(100.0)),
+        drop_at(&t, units::yards(600.0)),
+    ];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut p = Problem::new(wrong());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Underdetermined);
+    assert_eq!(sol.rank(), 2);
+    let e = sol.estimates();
+    assert!(e[1].free && e[2].free && e[1].sigma.is_infinite());
+    assert!(
+        sol.worst().unwrap().normalized().abs() < 1e-4,
+        "fits the data"
+    );
+    // The observed drop is still known; drop elsewhere is not.
+    let at = |y: f64| {
+        sol.predict(
+            Event::Distance(units::yards(y)),
+            Measure::ElevationCorrectionRad,
+        )
+    };
+    assert!(at(600.0).unwrap().sigma < 2e-4);
+    assert!(at(1000.0).unwrap().sigma.is_infinite());
+}
+
+#[test]
+fn bc_and_pressure_are_indistinguishable() {
+    let t = truth::<f64>();
+    let obs: Vec<_> = [300.0, 600.0, 900.0]
+        .iter()
+        .map(|&d| drop_at(&t, d))
+        .collect();
+    let unknowns = [
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+        Unknown::new(Quantity::StationPressurePa),
+    ];
+    let mut p = Problem::new(t);
+    p.weather = Some(Weather::from_sea_level_pressure(101_325.0, 0.0, 288.15, 0.0).unwrap());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Underdetermined);
+    assert!(sol.estimates().iter().all(|e| e.free));
+    // A prior on pressure settles it.
+    let unknowns = [
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+        Unknown::known(Quantity::StationPressurePa, 101_325.0, 300.0),
+    ];
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Overdetermined);
+    rel(sol.estimates()[0].value, BC, 1e-6);
+    // Drag sees only BC / density, so BC's uncertainty is that of the ratio
+    // (as if pressure were exact) combined with that of pressure.
+    p.unknowns = &unknowns[..1];
+    let ratio = p.solve().unwrap().estimates()[0].sigma / BC;
+    let pressure = 300.0 / 101_325.0;
+    rel(
+        sol.estimates()[0].sigma / BC,
+        (ratio * ratio + pressure * pressure).sqrt(),
+        0.01,
+    );
+}
+
+#[test]
+fn bad_observation_is_reported_as_inconsistent() {
+    let t = truth::<f64>();
+    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    for y in [300.0, 500.0, 700.0, 900.0] {
+        obs.push(drop_at(&t, units::yards(y)));
+    }
+    obs[3].value += units::mil(2.0); // a misread target
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut p = Problem::new(t);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Inconsistent);
+    assert_eq!(sol.worst().unwrap().constraint, Constraint::Observation(3));
+}
+
+#[test]
+fn weak_data_is_flagged() {
+    let t = truth::<f64>();
+    let obs = [
+        Observation::zero(units::yards(100.0)),
+        drop_at(&t, units::yards(200.0)),
+        drop_at(&t, units::yards(300.0)),
+    ];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut p = Problem::new(t);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::WeaklyDetermined);
+    assert!(sol.estimates()[1].weak && !sol.estimates()[0].weak);
+}
+
+#[test]
+fn failures_are_distinct() {
+    let t = truth::<f64>();
+    let obs = [drop_at(&t, 500.0)];
+    let mut p = Problem::new(wrong());
+    p.observations = &obs;
+
+    let bounded = [Unknown::new(Quantity::MuzzleVelocityMps).with_bounds(700.0, 800.0)];
+    p.shot = t;
+    p.unknowns = &bounded;
+    assert_eq!(
+        p.solve().err(),
+        Some(Error::AtBound(Quantity::MuzzleVelocityMps))
+    );
+
+    let twice = [
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    p.unknowns = &twice;
+    assert!(matches!(p.solve(), Err(Error::InvalidInput(_))));
+
+    let no_weather = [Unknown::new(Quantity::TemperatureK)];
+    p.unknowns = &no_weather;
+    assert_eq!(p.solve().err(), Some(Error::InvalidInput("weather")));
+
+    let energy = [Observation::new(
+        Event::Distance(100.0),
+        Measure::EnergyJ,
+        3000.0,
+    )];
+    p.unknowns = &[];
+    p.observations = &energy;
+    assert_eq!(p.solve().err(), Some(Error::InvalidInput("mass_kg")));
+
+    let far = [Observation::zero(1e6)];
+    p.observations = &far;
+    p.unknowns = &bounded[..0];
+    assert_eq!(p.solve().err(), Some(Error::NotReached));
+}
+
+#[test]
+fn no_unknowns_just_checks_the_data() {
+    let t = truth::<f64>();
+    let obs = [drop_at(&t, 500.0)];
+    let mut p = Problem::new(t);
+    p.observations = &obs;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Overdetermined);
+    assert!(sol.worst().unwrap().misfit.abs() < 1e-12);
+}
+
+#[test]
+fn weather_and_events() {
+    // Temperature from the time of flight to 800 m, and an energy check.
+    let mut t = truth::<f64>();
+    let hot = Weather::from_sea_level_pressure(101_325.0, 0.0, 308.15, 0.5).unwrap();
+    t.atmosphere = hot.atmosphere().unwrap();
+    let tof = t.at_distance(800.0).unwrap().time_s;
+    let subsonic = t
+        .fly()
+        .unwrap()
+        .advance_to(Event::MachBelow(1.0))
+        .unwrap()
+        .position_m
+        .x;
+    let obs = [
+        Observation::new(Event::Distance(800.0), Measure::TimeS, tof).with_sigma(1e-4),
+        Observation::new(Event::MachBelow(1.0), Measure::DistanceM, subsonic),
+    ];
+    let unknowns = [Unknown::new(Quantity::TemperatureK).with_guess(280.0)];
+    let mut p = Problem::new(truth::<f64>());
+    p.weather = Some(Weather {
+        temperature_k: 288.15,
+        ..hot
+    });
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    close(sol.estimates()[0].value, 308.15, 1e-4);
+    assert_eq!(sol.status(), Status::Overdetermined);
+}
+
+#[test]
+fn single_precision_solves_too() {
+    // A5: derivatives stay accurate in f32.
+    let t64 = truth::<f64>();
+    let obs: Vec<Observation<f32>> = [100.0, 300.0, 600.0, 800.0, 1000.0]
+        .iter()
+        .map(|&y| {
+            let o = drop_at(&t64, units::yards(y));
+            Observation::new(
+                Event::Distance(units::yards(y) as f32),
+                o.measure,
+                o.value as f32,
+            )
+            .with_sigma(5e-5)
+        })
+        .collect();
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps).with_guess(780.0),
+        Unknown::new(Quantity::BallisticCoefficientKgM2).with_guess(180.0),
+    ];
+    let mut p = Problem::new(truth::<f32>());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let single = p.solve().unwrap();
+    // The same problem in f64.
+    let obs: Vec<Observation<f64>> = obs
+        .iter()
+        .map(|o| Observation {
+            at: Event::Distance(match o.at {
+                Event::Distance(d) => d as f64,
+                _ => unreachable!(),
+            }),
+            measure: o.measure,
+            value: o.value as f64,
+            sigma: Some(5e-5),
+        })
+        .collect();
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps).with_guess(780.0),
+        Unknown::new(Quantity::BallisticCoefficientKgM2).with_guess(180.0),
+    ];
+    let mut p = Problem::new(truth::<f64>());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let double = p.solve().unwrap();
+    assert_eq!(single.status(), double.status());
+    for (s, d) in single.estimates().iter().zip(double.estimates()) {
+        // f32 adds ~0.05 mil of its own at 1000 m, the size of the noise
+        // assumed, so the answers differ by up to about 1σ.
+        assert!((s.value as f64 - d.value).abs() < d.sigma, "{s:?} {d:?}");
+        rel(s.sigma as f64, d.sigma, 0.01);
+    }
+}
+
+#[test]
+fn dual_derivatives_match_finite_differences() {
+    let height = |v0: f64, bc: f64| {
+        let mut s = truth::<f64>();
+        s.muzzle_velocity_mps = v0;
+        s.drag = Drag::table(&G7, BallisticCoefficient::from_kg_m2(bc));
+        s.at_distance(700.0).unwrap().position_m.y
+    };
+    type D = Dual<f64, 2>;
+    let t = truth::<f64>();
+    let s = Shot {
+        drag: Drag::table(&G7, BallisticCoefficient::from_kg_m2(D::variable(BC, 1))),
+        muzzle_velocity_mps: D::variable(823.0, 0),
+        atmosphere: Atmosphere::icao(D::from(0.0)).unwrap(),
+        wind: &[],
+        sight_height_m: D::from(t.sight_height_m),
+        look_angle_rad: D::from(0.0),
+        elevation_rad: D::from(t.elevation_rad),
+        azimuth_rad: D::from(0.0),
+        gravity_mps2: D::from(t.gravity_mps2),
+        step_m: D::from(t.step_m),
+        max_time_s: D::from(t.max_time_s),
+    };
+    let y = s.at_distance(D::from(700.0)).unwrap().position_m.y;
+    let (dv, db) = (1e-3, 1e-3);
+    let fd_v = (height(823.0 + dv, BC) - height(823.0 - dv, BC)) / (2.0 * dv);
+    let fd_b = (height(823.0, BC + db) - height(823.0, BC - db)) / (2.0 * db);
+    close(y.value, height(823.0, BC), 1e-12);
+    rel(y.derivatives[0], fd_v, 1e-6);
+    rel(y.derivatives[1], fd_b, 1e-6);
+}
+
+/// A small, fixed random number generator, so the test is repeatable.
+struct Noise(u64);
+
+impl Noise {
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn gaussian(&mut self) -> f64 {
+        let (u, v) = (self.uniform().max(1e-300), self.uniform());
+        (-2.0 * u.ln()).sqrt() * (2.0 * core::f64::consts::PI * v).cos()
+    }
+}
+
+#[test]
+fn reported_uncertainty_matches_monte_carlo() {
+    // Q4: fit noisy data many times; the spread should match the reported σ.
+    let t = truth::<f64>();
+    let sigma = units::mil(0.05);
+    let distances = [300.0, 600.0, 1000.0].map(units::yards);
+    let clean: Vec<_> = distances.iter().map(|&d| drop_at(&t, d)).collect();
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+    let trials = 300;
+    let (mut sum, mut sum_sq, mut reported) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+    for _ in 0..trials {
+        let mut obs = vec![Observation::zero(units::yards(100.0)).with_sigma(sigma * 91.44)];
+        obs[0].value = noise.gaussian() * sigma * 91.44;
+        for o in &clean {
+            obs.push(Observation {
+                value: o.value + noise.gaussian() * sigma,
+                sigma: Some(sigma),
+                ..*o
+            });
+        }
+        let mut p = Problem::new(t);
+        p.observations = &obs;
+        p.unknowns = &unknowns;
+        let sol = p.solve().unwrap();
+        for k in 0..2 {
+            let e = sol.estimates()[k + 1];
+            sum[k] += e.value;
+            sum_sq[k] += e.value * e.value;
+            reported[k] += e.sigma / trials as f64;
+        }
+    }
+    for k in 0..2 {
+        let mean = sum[k] / trials as f64;
+        let spread = (sum_sq[k] / trials as f64 - mean * mean).sqrt();
+        println!("spread {spread:.4} reported {:.4}", reported[k]);
+        // 300 trials pin a standard deviation to about ±4 % (1σ).
+        rel(spread, reported[k], 0.15);
+    }
+}

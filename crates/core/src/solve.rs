@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The constraint solver: weighted least squares by Levenberg-Marquardt, with
+//! derivatives by automatic differentiation and a singular value
+//! decomposition to tell what the data does and does not determine.
+use crate::linalg::{MAX_ROWS, Matrix, Square, svd};
+use crate::problem::{Arc, MAX_OBSERVATIONS, MAX_UNKNOWNS, Storage, Values};
+use crate::{Dual, Error, Event, Measure, Observation, Problem, Quantity, Real, Shot};
+
+/// A fitted constraint more than this many σ from its observed or prior value
+/// makes a problem [inconsistent](Status::Inconsistent).
+pub const INCONSISTENT_SIGMAS: f64 = 5.0;
+
+/// Most trajectory calculations in one solve.
+const MAX_EVALUATIONS: u32 = 100;
+
+/// How well the data pins down the unknowns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// As many independent constraints as unknowns; they fit exactly.
+    Determined,
+    /// More constraints than unknowns; the solution is a weighted least-squares
+    /// fit, and every constraint fits within [`INCONSISTENT_SIGMAS`].
+    Overdetermined,
+    /// Solved, but at least one unknown is too uncertain to rely on: see
+    /// [`Estimate::weak`].
+    WeaklyDetermined,
+    /// Some combination of unknowns is not fixed by the data: see
+    /// [`Estimate::free`]. The values are one solution among many, the one
+    /// nearest the starting point.
+    Underdetermined,
+    /// No values fit every constraint: see [`Solution::worst`]. Only possible
+    /// with more constraints than unknowns; with fewer, a misfit is a dead end
+    /// and [`Problem::solve`] fails with [`Error::Unreachable`].
+    Inconsistent,
+}
+
+/// A solved unknown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Estimate<R> {
+    /// Which quantity.
+    pub quantity: Quantity,
+    /// Its best value.
+    pub value: R,
+    /// Its 1σ uncertainty, from the uncertainties of the constraints. Infinite
+    /// if it is free.
+    pub sigma: R,
+    /// The data leaves it free to move, together with other free unknowns.
+    pub free: bool,
+    /// Its uncertainty is above [`Quantity::weak_sigma`].
+    pub weak: bool,
+}
+
+/// Which constraint a [`Residual`] belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Constraint {
+    /// An observation, by its index in [`Problem::observations`].
+    Observation(usize),
+    /// An unknown's prior, by the unknown's index in [`Problem::unknowns`].
+    Prior(usize),
+}
+
+/// How well one constraint is met by the solution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Residual<R> {
+    /// Which constraint.
+    pub constraint: Constraint,
+    /// Solved value minus observed value, in the constraint's own unit.
+    pub misfit: R,
+    /// The 1σ uncertainty used for the constraint.
+    pub sigma: R,
+    /// True if `sigma` is a default, not one given by the caller.
+    pub default_sigma: bool,
+}
+
+impl<R: Real> Residual<R> {
+    /// The misfit in units of σ.
+    pub fn normalized(&self) -> R {
+        self.misfit / self.sigma
+    }
+}
+
+/// A predicted value with its uncertainty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prediction<R> {
+    /// The value.
+    pub value: R,
+    /// Its 1σ uncertainty, carried through from the unknowns. Infinite if it
+    /// depends on a combination the data leaves free.
+    pub sigma: R,
+}
+
+/// The result of [`Problem::solve`].
+#[derive(Clone, Debug)]
+pub struct Solution<'a, R> {
+    problem: Problem<'a, R>,
+    values: Values<R>,
+    storage: Storage<R>,
+    status: Status,
+    estimates: [Estimate<R>; MAX_UNKNOWNS],
+    residuals: [Residual<R>; MAX_ROWS],
+    residual_count: usize,
+    rank: usize,
+    evaluations: u32,
+    /// Singular value decomposition of the scaled Jacobian at the solution.
+    v: Square<R>,
+    s: [R; MAX_UNKNOWNS],
+    scale: [R; MAX_UNKNOWNS],
+    cut: R,
+}
+
+/// Working state of a fit.
+struct Fit<R> {
+    x: [R; MAX_UNKNOWNS],
+    r: [R; MAX_ROWS],
+    jac: Matrix<R>,
+}
+
+impl<R: Real> Fit<R> {
+    fn cost(&self, rows: usize) -> R {
+        sum_squares(&self.r[..rows])
+    }
+}
+
+fn sum_squares<R: Real>(r: &[R]) -> R {
+    r.iter().fold(R::zero(), |sum, &x| sum + x * x)
+}
+
+/// The Jacobian with each column divided by its scale, decomposed.
+struct Decomposition<R> {
+    us: Matrix<R>,
+    v: Square<R>,
+    s: [R; MAX_UNKNOWNS],
+    /// Singular values at or below this count as zero.
+    cut: R,
+    largest: R,
+}
+
+impl<'a, R: Real> Problem<'a, R> {
+    /// Finds the values of the unknowns that best fit the observations and
+    /// priors, and says how well they are determined.
+    ///
+    /// Fails with [`Error::AtBound`] if the best fit lies on a bound,
+    /// [`Error::Unreachable`] if the best fit is a dead end that meets no
+    /// constraint, [`Error::NotReached`] if the starting point does not reach
+    /// an observation, and [`Error::NoConvergence`] if the search runs out of
+    /// steps.
+    pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
+        self.validate()?;
+        let c = R::from_f64;
+        let zero = R::zero();
+        let n = self.unknowns.len();
+        let rows =
+            self.observations.len() + self.unknowns.iter().filter(|u| u.prior.is_some()).count();
+        let base = self.values();
+
+        let (mut lo, mut hi) = ([zero; MAX_UNKNOWNS], [zero; MAX_UNKNOWNS]);
+        let mut fit = Fit {
+            x: [zero; MAX_UNKNOWNS],
+            r: [zero; MAX_ROWS],
+            jac: [[zero; MAX_UNKNOWNS]; MAX_ROWS],
+        };
+        let mut high_arc = None;
+        for (k, u) in self.unknowns.iter().enumerate() {
+            let q = u.quantity;
+            let (a, b) = q.valid_range();
+            lo[k] = u.lower.map_or(c(a), |l| l.max(c(a)));
+            hi[k] = u.upper.map_or(c(b), |h| h.min(c(b)));
+            if lo[k] >= hi[k] {
+                return Err(Error::InvalidInput(q.name()));
+            }
+            let start = u.guess.or(u.prior.map(|p| p.0));
+            fit.x[k] = start.unwrap_or(base[q.index()]).max(lo[k]).min(hi[k]);
+            if start.is_none() && q == Quantity::ElevationRad && self.arc == Arc::High {
+                high_arc = Some(k);
+            }
+        }
+        // The high arc starts from the steepest elevation that still reaches
+        // every observation, which is always beyond the angle of greatest
+        // height there, so the search stays on that side.
+        if let Some(k) = high_arc {
+            let mut trial = [zero; MAX_ROWS];
+            let mut gap = c(0.002);
+            for _ in 0..10 {
+                fit.x[k] = (c(core::f64::consts::FRAC_PI_2) - gap)
+                    .max(lo[k])
+                    .min(hi[k]);
+                if self.residuals_at(&base, &fit.x, &mut trial).is_ok() {
+                    break;
+                }
+                gap = gap * c(2.0);
+            }
+        }
+
+        self.linearize(&base, &mut fit)?;
+        let mut evaluations = 1;
+        let mut scale = [zero; MAX_UNKNOWNS];
+        update_scale(&fit.jac, rows, n, &mut scale);
+        let tolerance = c(R::EPSILON.sqrt());
+        let mut lambda = zero;
+        let mut cost = fit.cost(rows);
+        let mut trial = [zero; MAX_ROWS];
+
+        let dec = loop {
+            let dec = decompose(&fit.jac, rows, n, &scale);
+            let step = |lambda: R| {
+                let mut delta = [zero; MAX_UNKNOWNS];
+                for j in 0..n {
+                    let sj = dec.s[j];
+                    if sj <= dec.cut {
+                        continue;
+                    }
+                    let mut p = zero;
+                    for i in 0..rows {
+                        p = p + dec.us[i][j] * fit.r[i];
+                    }
+                    let w = p / (sj * sj + lambda);
+                    for (k, d) in delta.iter_mut().enumerate().take(n) {
+                        *d = *d - dec.v[k][j] * w;
+                    }
+                }
+                for (d, s) in delta.iter_mut().zip(scale) {
+                    *d = *d / unit(s);
+                }
+                delta
+            };
+            let mut accepted = false;
+            loop {
+                let delta = step(lambda);
+                let mut next = fit.x;
+                for k in 0..n {
+                    next[k] = (next[k] + delta[k]).max(lo[k]).min(hi[k]);
+                }
+                // How far the residuals are expected to move, in σ.
+                let mut change = zero;
+                for row in fit.jac.iter().take(rows) {
+                    let mut m = zero;
+                    for k in 0..n {
+                        m = m + row[k] * (next[k] - fit.x[k]);
+                    }
+                    change = change + m * m;
+                }
+                if change.sqrt() <= tolerance {
+                    break;
+                }
+                if evaluations >= MAX_EVALUATIONS {
+                    return Err(Error::NoConvergence);
+                }
+                evaluations += 1;
+                let better = match self.residuals_at(&base, &next, &mut trial) {
+                    Ok(()) => sum_squares(&trial[..rows]) < cost,
+                    Err(_) => false,
+                };
+                if better {
+                    fit.x = next;
+                    accepted = true;
+                    break;
+                }
+                let biggest = dec.largest * dec.largest;
+                lambda = if lambda > zero {
+                    lambda * c(10.0)
+                } else {
+                    biggest * c(1e-3)
+                };
+                // Nowhere downhill, even in tiny steps: this is a minimum.
+                if lambda > biggest * c(1e12) || !(lambda.is_finite() && lambda > zero) {
+                    break;
+                }
+            }
+            if !accepted {
+                break dec;
+            }
+            if evaluations >= MAX_EVALUATIONS {
+                return Err(Error::NoConvergence);
+            }
+            evaluations += 1;
+            self.linearize(&base, &mut fit)?;
+            update_scale(&fit.jac, rows, n, &mut scale);
+            cost = fit.cost(rows);
+            lambda = lambda / c(10.0);
+            if lambda < dec.largest * dec.largest * c(1e-6) {
+                lambda = zero;
+            }
+        };
+
+        // A bound that the unconstrained step would cross is holding the fit.
+        let mut free_step = [zero; MAX_UNKNOWNS];
+        for j in 0..n {
+            if dec.s[j] > dec.cut {
+                let mut p = zero;
+                for i in 0..rows {
+                    p = p + dec.us[i][j] * fit.r[i];
+                }
+                for (k, d) in free_step.iter_mut().enumerate().take(n) {
+                    *d = *d - dec.v[k][j] * p / (dec.s[j] * dec.s[j]);
+                }
+            }
+        }
+        for (k, u) in self.unknowns.iter().enumerate() {
+            let push = free_step[k] * unit(scale[k]); // in σ, roughly
+            if (fit.x[k] <= lo[k] && push < -tolerance) || (fit.x[k] >= hi[k] && push > tolerance) {
+                return Err(Error::AtBound(u.quantity));
+            }
+        }
+
+        let mut solution = Solution {
+            problem: *self,
+            values: base,
+            storage: Storage::new(),
+            status: Status::Determined,
+            estimates: [Estimate {
+                quantity: Quantity::MuzzleVelocityMps,
+                value: zero,
+                sigma: zero,
+                free: false,
+                weak: false,
+            }; MAX_UNKNOWNS],
+            residuals: [Residual {
+                constraint: Constraint::Observation(0),
+                misfit: zero,
+                sigma: zero,
+                default_sigma: false,
+            }; MAX_ROWS],
+            residual_count: rows,
+            rank: 0,
+            evaluations,
+            v: dec.v,
+            s: dec.s,
+            scale,
+            cut: dec.cut,
+        };
+        for (k, u) in self.unknowns.iter().enumerate() {
+            solution.values[u.quantity.index()] = fit.x[k];
+        }
+        self.fill(&solution.values, &mut solution.storage)?;
+
+        // What the data leaves free: directions with no singular value.
+        let mut free = [false; MAX_UNKNOWNS];
+        for j in 0..n {
+            if dec.s[j] > dec.cut {
+                solution.rank += 1;
+            } else {
+                for (k, f) in free.iter_mut().enumerate().take(n) {
+                    if dec.v[k][j].abs() > c(0.1) {
+                        *f = true;
+                    }
+                }
+            }
+        }
+        let mut any_weak = false;
+        for (k, u) in self.unknowns.iter().enumerate() {
+            let value = fit.x[k];
+            let sigma = if free[k] {
+                c(f64::INFINITY)
+            } else {
+                solution.covariance(k, k).sqrt()
+            };
+            let weak = !free[k] && sigma > u.quantity.weak_sigma(value);
+            any_weak |= weak;
+            solution.estimates[k] = Estimate {
+                quantity: u.quantity,
+                value,
+                sigma,
+                free: free[k],
+                weak,
+            };
+        }
+
+        let mut i = 0;
+        for (index, o) in self.observations.iter().enumerate() {
+            let sigma = o.sigma();
+            solution.residuals[i] = Residual {
+                constraint: Constraint::Observation(index),
+                misfit: fit.r[i] * sigma,
+                sigma,
+                default_sigma: o.sigma.is_none(),
+            };
+            i += 1;
+        }
+        for (index, u) in self.unknowns.iter().enumerate() {
+            if let Some((_, sigma)) = u.prior {
+                solution.residuals[i] = Residual {
+                    constraint: Constraint::Prior(index),
+                    misfit: fit.r[i] * sigma,
+                    sigma,
+                    default_sigma: false,
+                };
+                i += 1;
+            }
+        }
+        let inconsistent = solution
+            .worst()
+            .is_some_and(|w| w.normalized().abs() > c(INCONSISTENT_SIGMAS));
+
+        solution.status = if inconsistent {
+            // With no more constraints than unknowns, consistent data always
+            // fits exactly: missing is a dead end, not a contradiction.
+            if rows <= n {
+                return Err(Error::Unreachable);
+            }
+            Status::Inconsistent
+        } else if solution.rank < n {
+            Status::Underdetermined
+        } else if any_weak {
+            Status::WeaklyDetermined
+        } else if rows == n {
+            Status::Determined
+        } else {
+            Status::Overdetermined
+        };
+        Ok(solution)
+    }
+
+    /// Normalised residuals and their derivatives at `fit.x`.
+    fn linearize(&self, base: &Values<R>, fit: &mut Fit<R>) -> Result<(), Error> {
+        // A few sizes cover everything, keeping the amount of code down.
+        match self.unknowns.len() {
+            0 | 1 => self.linearize_n::<1>(base, fit),
+            2 => self.linearize_n::<2>(base, fit),
+            3 | 4 => self.linearize_n::<4>(base, fit),
+            _ => self.linearize_n::<MAX_UNKNOWNS>(base, fit),
+        }
+    }
+
+    fn linearize_n<const N: usize>(&self, base: &Values<R>, fit: &mut Fit<R>) -> Result<(), Error> {
+        let values = seeded::<R, N>(base, self.unknowns.iter().map(|u| u.quantity), &fit.x);
+        let mut out = [Dual::<R, N>::constant(R::zero()); MAX_OBSERVATIONS];
+        self.evaluate(&values, self.observations, &mut out)?;
+        let n = self.unknowns.len();
+        for (i, o) in self.observations.iter().enumerate() {
+            let sigma = o.sigma();
+            fit.r[i] = (out[i].value - o.value) / sigma;
+            for k in 0..n {
+                fit.jac[i][k] = out[i].derivatives[k] / sigma;
+            }
+        }
+        let mut i = self.observations.len();
+        for (k, u) in self.unknowns.iter().enumerate() {
+            if let Some((value, sigma)) = u.prior {
+                fit.r[i] = (fit.x[k] - value) / sigma;
+                for (j, x) in fit.jac[i].iter_mut().enumerate() {
+                    *x = if j == k {
+                        R::from_f64(1.0) / sigma
+                    } else {
+                        R::zero()
+                    };
+                }
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Normalised residuals at `x`, without derivatives.
+    fn residuals_at(&self, base: &Values<R>, x: &[R], r: &mut [R]) -> Result<(), Error> {
+        let mut values = *base;
+        for (u, &v) in self.unknowns.iter().zip(x) {
+            values[u.quantity.index()] = v;
+        }
+        let mut out = [R::zero(); MAX_OBSERVATIONS];
+        self.evaluate(&values, self.observations, &mut out)?;
+        for (i, o) in self.observations.iter().enumerate() {
+            r[i] = (out[i] - o.value) / o.sigma();
+        }
+        let mut i = self.observations.len();
+        for (u, &v) in self.unknowns.iter().zip(x) {
+            if let Some((value, sigma)) = u.prior {
+                r[i] = (v - value) / sigma;
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Values with unknown number `k` made dual variable `k`.
+fn seeded<R: Real, const N: usize>(
+    base: &Values<R>,
+    unknowns: impl Iterator<Item = Quantity>,
+    x: &[R],
+) -> Values<Dual<R, N>> {
+    let mut values = base.map(Dual::constant);
+    for (k, q) in unknowns.enumerate() {
+        values[q.index()] = Dual::variable(x[k], k);
+    }
+    values
+}
+
+/// Scales each unknown by the largest effect it has had on the residuals, so
+/// that steps and singular values compare like with like. Zero means no
+/// effect yet.
+fn update_scale<R: Real>(jac: &Matrix<R>, rows: usize, n: usize, scale: &mut [R; MAX_UNKNOWNS]) {
+    for (k, s) in scale.iter_mut().enumerate().take(n) {
+        let norm = jac
+            .iter()
+            .take(rows)
+            .fold(R::zero(), |sum, r| sum + r[k] * r[k])
+            .sqrt();
+        *s = s.max(norm);
+    }
+}
+
+fn unit<R: Real>(scale: R) -> R {
+    if scale > R::zero() {
+        scale
+    } else {
+        R::from_f64(1.0)
+    }
+}
+
+fn decompose<R: Real>(
+    jac: &Matrix<R>,
+    rows: usize,
+    n: usize,
+    scale: &[R; MAX_UNKNOWNS],
+) -> Decomposition<R> {
+    let zero = R::zero();
+    let mut us = [[zero; MAX_UNKNOWNS]; MAX_ROWS];
+    for (dst, src) in us.iter_mut().zip(jac).take(rows) {
+        for k in 0..n {
+            dst[k] = src[k] / unit(scale[k]);
+        }
+    }
+    let mut v = [[zero; MAX_UNKNOWNS]; MAX_UNKNOWNS];
+    let mut s = [zero; MAX_UNKNOWNS];
+    svd(&mut us, rows, n, &mut v, &mut s);
+    let largest = s.iter().take(n).fold(zero, |m, &x| m.max(x));
+    // Derivatives carry rounding error of about √ε relative; anything smaller
+    // than a few times that cannot be told apart from zero.
+    let cut = largest * R::from_f64(3.0 * R::EPSILON.sqrt());
+    Decomposition {
+        us,
+        v,
+        s,
+        cut,
+        largest,
+    }
+}
+
+impl<'a, R: Real> Solution<'a, R> {
+    /// How well the data determines the unknowns.
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    /// The solved unknowns, in the order of [`Problem::unknowns`].
+    pub fn estimates(&self) -> &[Estimate<R>] {
+        &self.estimates[..self.problem.unknowns.len()]
+    }
+
+    /// The estimate of one quantity, if it was an unknown.
+    pub fn estimate(&self, quantity: Quantity) -> Option<&Estimate<R>> {
+        self.estimates().iter().find(|e| e.quantity == quantity)
+    }
+
+    /// The value of any quantity: solved if it was unknown, otherwise as given.
+    pub fn value(&self, quantity: Quantity) -> Result<R, Error> {
+        let v = self.values[quantity.index()];
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            self.problem.value(quantity)
+        }
+    }
+
+    /// Covariance of unknowns `i` and `j`, by their index in
+    /// [`Problem::unknowns`]. Leaves out the directions the data leaves free.
+    pub fn covariance(&self, i: usize, j: usize) -> R {
+        let mut sum = R::zero();
+        for k in 0..self.problem.unknowns.len() {
+            let s = self.s[k];
+            if s > self.cut {
+                sum = sum + self.v[i][k] * self.v[j][k] / (s * s);
+            }
+        }
+        sum / (unit(self.scale[i]) * unit(self.scale[j]))
+    }
+
+    /// Correlation of unknowns `i` and `j`, from -1 to 1. Near ±1 means the
+    /// data can hardly tell them apart.
+    pub fn correlation(&self, i: usize, j: usize) -> R {
+        self.covariance(i, j) / (self.covariance(i, i) * self.covariance(j, j)).sqrt()
+    }
+
+    /// How well each constraint is met: observations in order, then priors.
+    pub fn residuals(&self) -> &[Residual<R>] {
+        &self.residuals[..self.residual_count]
+    }
+
+    /// The worst-fitting constraint, in units of its σ.
+    pub fn worst(&self) -> Option<&Residual<R>> {
+        self.residuals()
+            .iter()
+            .fold(None, |worst: Option<&Residual<R>>, r| match worst {
+                Some(w) if w.normalized().abs() >= r.normalized().abs() => Some(w),
+                _ => Some(r),
+            })
+    }
+
+    /// Rank of the problem: the number of independent combinations of
+    /// unknowns that the data determines.
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
+
+    /// Trajectory calculations the solve took.
+    pub fn evaluations(&self) -> u32 {
+        self.evaluations
+    }
+
+    /// The shot with every unknown at its solved value.
+    pub fn shot(&self) -> Result<Shot<'_, R>, Error> {
+        self.problem.assemble(&self.values, &self.storage)
+    }
+
+    /// Predicts a measure at a point of the solved trajectory, with its
+    /// uncertainty.
+    pub fn predict(&self, at: Event<R>, measure: Measure) -> Result<Prediction<R>, Error> {
+        let o = Observation::new(at, measure, R::zero());
+        match self.problem.unknowns.len() {
+            0 | 1 => self.predict_n::<1>(o),
+            2 => self.predict_n::<2>(o),
+            3 | 4 => self.predict_n::<4>(o),
+            _ => self.predict_n::<MAX_UNKNOWNS>(o),
+        }
+    }
+
+    fn predict_n<const N: usize>(&self, o: Observation<R>) -> Result<Prediction<R>, Error> {
+        let unknowns = self.problem.unknowns;
+        let n = unknowns.len();
+        let mut x = [R::zero(); MAX_UNKNOWNS];
+        for (k, u) in unknowns.iter().enumerate() {
+            x[k] = self.values[u.quantity.index()];
+        }
+        let values = seeded::<R, N>(&self.values, unknowns.iter().map(|u| u.quantity), &x);
+        let mut out = [Dual::<R, N>::constant(R::zero())];
+        self.problem.evaluate(&values, &[o], &mut out)?;
+        let g = &out[0].derivatives;
+
+        // Gradient per unit of each scaled unknown, then along each direction.
+        let zero = R::zero();
+        let mut scaled = [zero; MAX_UNKNOWNS];
+        for k in 0..n {
+            scaled[k] = g[k] / unit(self.scale[k]);
+        }
+        let size = sum_squares(&scaled[..n]).sqrt();
+        let mut variance = zero;
+        for j in 0..n {
+            let along = (0..n).fold(zero, |sum, k| sum + scaled[k] * self.v[k][j]);
+            let s = self.s[j];
+            if s > self.cut {
+                variance = variance + along * along / (s * s);
+            } else if along.abs() > size * R::from_f64(0.01) {
+                variance = R::from_f64(f64::INFINITY);
+            }
+        }
+        Ok(Prediction {
+            value: out[0].value,
+            sigma: variance.sqrt(),
+        })
+    }
+}

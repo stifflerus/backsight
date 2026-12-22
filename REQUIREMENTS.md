@@ -186,7 +186,7 @@ Q1 measures numerical accuracy only. Real-world accuracy is limited by the input
 ## 8. Roadmap
 
 1. **Forward model** *(built; Q1 met, Q2 not yet checked)*: point mass, G1/G7, atmosphere, wind, queries. Validated against Q1 and Q2.
-2. **Constraint solver**: single shot, uncertainty, status classification (U1-U7).
+2. **Constraint solver** *(built; Q3 and Q4 met in tests)*: single shot, uncertainty, status classification (U1-U7).
 3. **CLI**: a problem file in, tables and CSV out. The first real test of the API.
 4. **Sweeps and multi-shot problems** (U9, U10).
 5. **C interface and embedded proof**: run on a real microcontroller, measured against Q6 and Q7.
