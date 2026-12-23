@@ -4,7 +4,7 @@
 //! Each one adds constraints, removes some and asks questions: nothing that
 //! `solve` cannot do. A [`Plan`] holds the recipe, so that `--explain` can
 //! print the `solve` command it stands for.
-use crate::ask::{Answer, Ask, value_in};
+use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
 use crate::input::{self, Changes, Key, Spec};
 use crate::report::{self, Row, System, aligned, aligned_groups, fixed};
@@ -122,7 +122,7 @@ pub fn solved<T>(
         .map(|a| Ask::parse(a, inputs.units))
         .collect::<Result<Vec<_>, _>>()?;
     if built.mass_kg.is_none() && asks.iter().any(Ask::needs_mass) {
-        return Err("a question about energy needs load.mass".into());
+        return Err("a question involving energy needs load.mass".into());
     }
     let problem = built.problem();
     let solution = problem.solve().map_err(report::error)?;
@@ -132,7 +132,10 @@ pub fn solved<T>(
     }
     let mut answers = Vec::new();
     for a in asks {
-        let answer = a.answer(&solution)?;
+        let answer = match a.asked {
+            Asked::Key(_) => crate::invert::answer(inputs, plan, &a, &solution)?,
+            Asked::Measure(_) => a.answer(&solution)?,
+        };
         answers.push((a, answer));
     }
     f(Run {
@@ -216,9 +219,9 @@ fn crossing_asks(system: System) -> Vec<String> {
 /// it is shown without a ±.
 fn crossings(system: System, answered: &[(Ask, Answer)]) -> (Vec<Row>, String) {
     let h = system.small_length();
-    let top = value_in(answered[0].1, h);
+    let top = value_in(&answered[0].1, h);
     let row = |label: &str, (ask, answer): &(Ask, Answer), note: String| {
-        let (value, rest) = ask.format(*answer);
+        let (value, rest) = ask.format(answer);
         (label.to_string(), value, rest, note)
     };
     match top {
@@ -322,12 +325,12 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             let mut rows = Vec::new();
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
-                let (value, rest) = ask.format(*answer);
-                let mil = value_in(*answer, "mil").map_or(0.0, |v| v.0);
+                let (value, rest) = ask.format(answer);
+                let mil = value_in(answer, "mil").map_or(0.0, |v| v.0);
                 let way = if mil < 0.0 { down } else { up };
                 let value = value.trim_start_matches('-').to_string();
                 // No moa figure where there is no answer.
-                let moa = value_in(block[i + 1].1, "moa")
+                let moa = value_in(&block[i + 1].1, "moa")
                     .map_or_else(String::new, |v| format!("{} moa", fixed(v.0.abs(), 1)));
                 (way.to_string(), value, rest, moa)
             };
@@ -335,7 +338,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             rows.push(angle(2, "right", "left"));
             for (label, i) in [("height", 4), ("velocity", 5), ("energy", 7), ("time", 6)] {
                 if let Some((ask, answer)) = block.get(i) {
-                    let (value, rest) = ask.format(*answer);
+                    let (value, rest) = ask.format(answer);
                     rows.push((label.to_string(), value, rest, String::new()));
                 }
             }
@@ -397,9 +400,9 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         out += &crossing_text(system, &run.answers[..4]);
         if let Some((d, _)) = &second {
             let (ask, answer) = &run.answers[4];
-            let (value, rest) = ask.format(*answer);
+            let (value, rest) = ask.format(answer);
             let way = if value.starts_with('-') { "down" } else { "up" };
-            let moa = value_in(run.answers[5].1, "moa")
+            let moa = value_in(&run.answers[5].1, "moa")
                 .map_or_else(String::new, |v| format!("   ({} moa)", fixed(v.0.abs(), 1)));
             out += &format!(
                 "\nMoved to {d}: dial {way} {} {rest}{moa}\n",
@@ -467,7 +470,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         out += &report::table_summary(run.spec, run.built, run.solution);
         let a = &run.answers;
         let row = |label: &str, i: usize, note: &str| {
-            let (value, rest) = a[i].0.format(a[i].1);
+            let (value, rest) = a[i].0.format(&a[i].1);
             (label.to_string(), value, rest, note.to_string())
         };
         let mut rows = vec![
@@ -528,11 +531,11 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
         for (label, i) in [("transonic (mach 1.2)", 4), ("subsonic (mach 1.0)", 6)] {
-            let (value, rest) = run.answers[i].0.format(run.answers[i].1);
+            let (value, rest) = run.answers[i].0.format(&run.answers[i].1);
             let note = match run.answers[i].1 {
                 Answer::Never => "not within settings.max_time".into(),
                 _ => {
-                    let (t, _) = run.answers[i + 1].0.format(run.answers[i + 1].1);
+                    let (t, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
                     format!("after {t} s")
                 }
             };

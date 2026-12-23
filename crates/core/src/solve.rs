@@ -3,8 +3,10 @@
 //! derivatives by automatic differentiation and a singular value
 //! decomposition to tell what the data does and does not determine.
 use crate::linalg::{MAX_ROWS, Matrix, Square, svd};
-use crate::problem::{Arc, MAX_OBSERVATIONS, MAX_UNKNOWNS, Storage, Values};
-use crate::{Dual, Error, Event, Measure, Observation, Problem, Quantity, Real, Shot};
+use crate::problem::{Arc, MAX_OBSERVATIONS, MAX_UNKNOWNS, Storage, Values, lift_event, measure};
+use crate::{
+    Direction, Dual, Error, Event, Extent, Measure, Observation, Problem, Quantity, Real, Shot,
+};
 
 /// A fitted constraint more than this many σ from its observed or prior value
 /// makes a problem [inconsistent](Status::Inconsistent).
@@ -92,6 +94,25 @@ pub struct Prediction<R> {
     /// Its 1σ uncertainty, carried through from the unknowns. Infinite if it
     /// depends on a combination the data leaves free.
     pub sigma: R,
+}
+
+/// One place where a measure passes through a value, from
+/// [`Solution::crossings`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossing<R> {
+    /// Which way the measure was going: rising or falling.
+    pub direction: Direction,
+    /// The measure asked for, there.
+    pub prediction: Prediction<R>,
+}
+
+/// How many crossings [`Solution::crossings`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crossings {
+    /// Number written to the output.
+    pub count: usize,
+    /// False if there were more than the output could hold.
+    pub complete: bool,
 }
 
 /// The result of [`Problem::solve`].
@@ -754,17 +775,26 @@ impl<'a, R: Real> Solution<'a, R> {
     }
 
     fn predict_n<const N: usize>(&self, o: Observation<R>) -> Result<Prediction<R>, Error> {
+        let values = self.seeded_values::<N>();
+        let mut out = [Dual::<R, N>::constant(R::zero())];
+        self.problem.evaluate(&values, &[o], &mut out)?;
+        Ok(self.spread(&out[0]))
+    }
+
+    /// Every value, with each unknown made a dual variable.
+    fn seeded_values<const N: usize>(&self) -> Values<Dual<R, N>> {
         let unknowns = self.problem.unknowns;
-        let n = unknowns.len();
         let mut x = [R::zero(); MAX_UNKNOWNS];
         for (k, u) in unknowns.iter().enumerate() {
             x[k] = self.values[u.quantity.index()];
         }
-        let values = seeded::<R, N>(&self.values, unknowns.iter().map(|u| u.quantity), &x);
-        let mut out = [Dual::<R, N>::constant(R::zero())];
-        self.problem.evaluate(&values, &[o], &mut out)?;
-        let g = &out[0].derivatives;
+        seeded::<R, N>(&self.values, unknowns.iter().map(|u| u.quantity), &x)
+    }
 
+    /// A value with its uncertainty, from its derivatives.
+    fn spread<const N: usize>(&self, d: &Dual<R, N>) -> Prediction<R> {
+        let n = self.problem.unknowns.len();
+        let g = &d.derivatives;
         // Gradient per unit of each scaled unknown, then along each direction.
         let zero = R::zero();
         let mut scaled = [zero; MAX_UNKNOWNS];
@@ -782,9 +812,101 @@ impl<'a, R: Real> Solution<'a, R> {
                 variance = R::from_f64(f64::INFINITY);
             }
         }
-        Ok(Prediction {
-            value: out[0].value,
+        Prediction {
+            value: d.value,
             sigma: variance.sqrt(),
+        }
+    }
+
+    /// Every place on the solved trajectory where `measure` passes through
+    /// `value`, in flight order up to [`Shot::max_time_s`], with `asked`
+    /// predicted at each. They are written to `out`; there may be none.
+    ///
+    /// The muzzle itself is never a crossing. Near a place where the measure
+    /// only touches the value, two crossings merge, and their uncertainties
+    /// grow without limit.
+    pub fn crossings(
+        &self,
+        measure: Measure,
+        value: R,
+        asked: Measure,
+        out: &mut [Crossing<R>],
+    ) -> Result<Crossings, Error> {
+        match self.problem.unknowns.len() {
+            0 | 1 => self.crossings_n::<1>(measure, value, asked, out),
+            2 => self.crossings_n::<2>(measure, value, asked, out),
+            3 | 4 => self.crossings_n::<4>(measure, value, asked, out),
+            5..=8 => self.crossings_n::<8>(measure, value, asked, out),
+            _ => self.crossings_n::<MAX_UNKNOWNS>(measure, value, asked, out),
+        }
+    }
+
+    fn crossings_n<const N: usize>(
+        &self,
+        measure_of: Measure,
+        value: R,
+        asked: Measure,
+        out: &mut [Crossing<R>],
+    ) -> Result<Crossings, Error> {
+        let values = self.seeded_values::<N>();
+        let mut storage = Storage::new();
+        self.problem.fill(&values, &mut storage)?;
+        let shot = self.problem.assemble(&values, &storage)?;
+        let mass = self.problem.mass_kg.map(Dual::<R, N>::from);
+        if asked == Measure::EnergyJ && mass.is_none() {
+            return Err(Error::InvalidInput("mass_kg"));
+        }
+        let (measure_of, value) =
+            match lift_event(Event::Crossing(measure_of, value, Direction::Either), mass)? {
+                Event::Crossing(m, v, _) => (m, v),
+                _ => unreachable!("a crossing stays a crossing"),
+            };
+        let mut flight = shot.fly()?;
+        let mut count = 0;
+        loop {
+            let crossed = match flight.next_crossing(measure_of, value) {
+                Ok(c) => c,
+                Err(Error::NotReached) => {
+                    return Ok(Crossings {
+                        count,
+                        complete: true,
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            if count == out.len() {
+                return Ok(Crossings {
+                    count,
+                    complete: false,
+                });
+            }
+            let d = measure(&crossed.sample, asked, mass)?;
+            out[count] = Crossing {
+                direction: crossed.direction,
+                prediction: self.spread(&d),
+            };
+            count += 1;
+        }
+    }
+
+    /// The lowest and highest values of `measure` over the whole solved
+    /// flight, up to [`Shot::max_time_s`]: what a measure that never
+    /// crosses a value ran through instead.
+    pub fn extent(&self, measure: Measure) -> Result<Extent<R>, Error> {
+        let shot = self.shot()?;
+        let mut flight = shot.fly()?;
+        if measure != Measure::EnergyJ {
+            return flight.extent(measure);
+        }
+        let mass = self.problem.mass_kg.ok_or(Error::InvalidInput("mass_kg"))?;
+        let e = flight.extent(Measure::SpeedMps)?;
+        let energy = |v: R| R::from_f64(0.5) * mass * v * v;
+        Ok(Extent {
+            min: energy(e.min),
+            max: energy(e.max),
+            first: energy(e.first),
+            last: energy(e.last),
+            ..e
         })
     }
 }

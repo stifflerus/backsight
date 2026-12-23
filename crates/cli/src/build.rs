@@ -78,6 +78,7 @@ pub struct Label {
 }
 
 /// A problem ready for the solver, owning everything it borrows.
+#[derive(Clone)]
 pub struct Built {
     pub drag: DragModel,
     /// Whether the drag model was given, rather than assumed for `check`.
@@ -176,11 +177,12 @@ pub fn event(at: At) -> Event<f64> {
         At::TimeS(t, _) => Event::Time(t),
         At::Highest => Event::MaxOrdinate,
         At::Apex => Event::Apex,
-        At::NearZero => Event::RisingThroughSight,
-        At::FarZero => Event::FallingThroughSight,
-        At::Mach(m) => Event::MachBelow(m),
-        At::RisingTo(h, _) => Event::RisingToHeight(h),
-        At::FallingTo(h, _) => Event::FallingToHeight(h),
+        At::NearZero => Event::near_zero(),
+        At::FarZero => Event::far_zero(),
+        At::Mach(m) => Event::mach_below(m),
+        At::RisingTo(h, _) => Event::rising_to(h),
+        At::FallingTo(h, _) => Event::falling_to(h),
+        At::Crossing(c) => Event::Crossing(measure(c.observed), c.value, c.direction),
     }
 }
 
@@ -195,6 +197,7 @@ pub fn measure(o: Observed) -> Measure {
         Observed::Time => Measure::TimeS,
         Observed::Energy => Measure::EnergyJ,
         Observed::Distance => Measure::DistanceM,
+        Observed::Mach => Measure::Mach,
     }
 }
 
@@ -273,6 +276,14 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
     for o in &spec.observations {
         if o.observed == Observed::Energy && !spec.given.contains_key(&Key::Mass) {
             return Err(format!("{}: an observed energy needs load.mass", o.source));
+        }
+        if matches!(o.at, At::Crossing(c) if c.observed == Observed::Energy)
+            && !spec.given.contains_key(&Key::Mass)
+        {
+            return Err(format!(
+                "{}: an observation at an energy needs load.mass",
+                o.source
+            ));
         }
         let mut obs = Observation::new(event(o.at), measure(o.observed), o.value.si);
         obs.sigma = o.value.sigma;
@@ -357,5 +368,16 @@ impl Built {
     /// The value a quantity has before solving: given, or where it starts.
     pub fn value(&self, q: Quantity) -> f64 {
         self.values[q as usize]
+    }
+
+    /// Replaces the value of a quantity: the given value, or where an
+    /// unknown starts.
+    pub fn set_value(&mut self, q: Quantity, v: f64) {
+        self.values[q as usize] = v;
+        match q {
+            Quantity::CrosswindMps => self.wind[0].right_mps = v,
+            Quantity::TailwindMps => self.wind[0].tail_mps = v,
+            _ => {}
+        }
     }
 }

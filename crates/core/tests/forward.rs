@@ -32,7 +32,7 @@ fn vacuum_matches_parabola() {
     let top = f.advance_to(Event::Apex).unwrap();
     close(top.time_s, vy / g, 1e-9);
     close(top.position_m.y, vy * vy / (2.0 * g), 1e-8);
-    let end = f.advance_to(Event::FallingThroughSight).unwrap();
+    let end = f.advance_to(Event::far_zero()).unwrap();
     close(end.position_m.x, 2.0 * vx * vy / g, 1e-6);
 }
 
@@ -92,12 +92,12 @@ fn zero_is_on_the_line_of_sight() {
     s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
     close(s.at_distance(200.0).unwrap().position_m.y, 0.0, 1e-9);
     let mut f = s.fly().unwrap();
-    let near = f.advance_to(Event::RisingThroughSight).unwrap();
+    let near = f.advance_to(Event::near_zero()).unwrap();
     let top = f.advance_to(Event::MaxOrdinate).unwrap();
-    let far = f.advance_to(Event::FallingThroughSight).unwrap();
+    let far = f.advance_to(Event::far_zero()).unwrap();
     assert!(near.position_m.x < top.position_m.x && top.position_m.x < 200.0);
     close(far.position_m.x, 200.0, 1e-5);
-    let mach = f.advance_to(Event::MachBelow(1.2)).unwrap();
+    let mach = f.advance_to(Event::mach_below(1.2)).unwrap();
     close(mach.mach, 1.2, 1e-6);
 }
 
@@ -108,15 +108,15 @@ fn rising_and_falling_to_a_height_bracket_the_top() {
     let top = s.fly().unwrap().advance_to(Event::MaxOrdinate).unwrap();
     let half = top.position_m.y * 0.5;
     let mut f = s.fly().unwrap();
-    let up = f.advance_to(Event::RisingToHeight(half)).unwrap();
-    let down = f.advance_to(Event::FallingToHeight(half)).unwrap();
+    let up = f.advance_to(Event::rising_to(half)).unwrap();
+    let down = f.advance_to(Event::falling_to(half)).unwrap();
     close(up.position_m.y, half, 1e-9);
     close(down.position_m.y, half, 1e-9);
     assert!(up.position_m.x < top.position_m.x && top.position_m.x < down.position_m.x);
     // Above the top is never reached.
     let mut f = s.fly().unwrap();
     assert_eq!(
-        f.advance_to(Event::RisingToHeight(top.position_m.y * 2.0)),
+        f.advance_to(Event::rising_to(top.position_m.y * 2.0)),
         Err(Error::NotReached)
     );
 }
@@ -218,4 +218,101 @@ fn range_table_includes_both_ends() {
         .collect();
     assert_eq!(rows.len(), 11);
     assert!((rows[10].position_m.x - 1000.0).abs() < 1e-3);
+}
+
+#[test]
+fn next_crossing_finds_every_crossing_in_order() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
+    let mut named = s.fly().unwrap();
+    let near = named.advance_to(Event::near_zero()).unwrap();
+    let far = named.advance_to(Event::far_zero()).unwrap();
+
+    let mut f = s.fly().unwrap();
+    let first = f.next_crossing(Measure::HeightM, 0.0).unwrap();
+    let second = f.next_crossing(Measure::HeightM, 0.0).unwrap();
+    assert_eq!(first.direction, Direction::Rising);
+    assert_eq!(second.direction, Direction::Falling);
+    assert_eq!(first.sample, near);
+    assert_eq!(second.sample, far);
+    // A level shot never comes back up through the line of sight.
+    assert_eq!(
+        f.next_crossing(Measure::HeightM, 0.0),
+        Err(Error::NotReached)
+    );
+
+    // The Mach number crosses 1.2 once, falling: the same as slowing below it.
+    let mut f = s.fly().unwrap();
+    let mach = f.next_crossing(Measure::Mach, 1.2).unwrap();
+    assert_eq!(mach.direction, Direction::Falling);
+    assert_eq!(
+        mach.sample,
+        s.fly().unwrap().advance_to(Event::mach_below(1.2)).unwrap()
+    );
+
+    // Starting on the value is not a crossing: the windage starts at zero.
+    let mut f = s.fly().unwrap();
+    assert_eq!(
+        f.next_crossing(Measure::WindageM, 0.0),
+        Err(Error::NotReached)
+    );
+}
+
+#[test]
+fn every_measure_can_be_crossed() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
+    s.wind = &[WindSegment {
+        until_m: 1e9,
+        tail_mps: 0.0,
+        up_mps: 0.0,
+        right_mps: 3.0,
+    }];
+    let at_600 = s.at_distance(600.0).unwrap();
+    let cases = [
+        (Measure::DistanceM, at_600.position_m.x),
+        (Measure::TimeS, at_600.time_s),
+        (Measure::SpeedMps, at_600.speed_mps()),
+        (Measure::Mach, at_600.mach),
+        (Measure::WindageM, at_600.position_m.z),
+        (
+            Measure::WindageCorrectionRad,
+            at_600.windage_correction_rad().unwrap(),
+        ),
+    ];
+    for (measure, value) in cases {
+        let crossed = s.fly().unwrap().next_crossing(measure, value).unwrap();
+        close(crossed.sample.position_m.x, 600.0, 1e-3);
+    }
+    // The elevation to dial falls from far above at the muzzle, so it
+    // passes a large value twice: just past the muzzle, and far out.
+    let mut f = s.fly().unwrap();
+    let up = at_600.elevation_correction_rad().unwrap();
+    let near = f
+        .next_crossing(Measure::ElevationCorrectionRad, up)
+        .unwrap();
+    let far = f
+        .next_crossing(Measure::ElevationCorrectionRad, up)
+        .unwrap();
+    assert_eq!(near.direction, Direction::Falling);
+    assert!(near.sample.position_m.x < 10.0);
+    close(far.sample.position_m.x, 600.0, 1e-3);
+    // A flight cannot work out an energy, which needs a mass.
+    assert_eq!(
+        s.fly().unwrap().next_crossing(Measure::EnergyJ, 1000.0),
+        Err(Error::InvalidInput("mass_kg"))
+    );
+}
+
+#[test]
+fn extent_covers_the_whole_flight() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
+    let e = s.fly().unwrap().extent(Measure::SpeedMps).unwrap();
+    close(e.first, 823.0, 1e-9);
+    assert!(e.max >= e.first && e.min <= e.last && e.min > 0.0);
+    close(e.end_time_s, s.max_time_s, 0.06);
+    let h = s.fly().unwrap().extent(Measure::HeightM).unwrap();
+    close(h.first, -0.05, 1e-12);
+    assert!(h.max > 0.0 && h.last < -100.0);
 }

@@ -48,7 +48,7 @@ Options for `solve`:
 
 | Option | Meaning |
 |---|---|
-| `--ask "MEASURE [UNIT] at WHERE"` | A question about the solved trajectory, answered with its uncertainty; repeat for more. `--ask "distance yd at far zero"`, `--ask "mach at 1000yd"`. |
+| `--ask "QUESTION"` | A question, answered with its uncertainty; repeat for more. See [Questions](#questions). |
 
 Options for `table`:
 
@@ -63,10 +63,37 @@ Options for `table`:
 
 Observations and questions use the same words.
 
-- **Measures:** `elevation`, `windage` (angles to dial up and right), `height`, `right` (position relative to the line of sight), `velocity`, `time`, `energy`, `distance` (along the line of sight), and for questions only `mach`.
-- **Where:** a distance (`600yd`), a time (`0.8s`), `near zero` (rising through the line of sight), `far zero` (falling through it), `highest` (the highest point above the line of sight), `apex` (above the ground), `transonic` (mach 1.2), `subsonic` (mach 1.0), `mach 1.5`, `rising to -4in`, `falling to -4in`.
+- **Measures:** `elevation`, `windage` (angles to dial up and right), `height`, `right` (position relative to the line of sight), `velocity`, `time`, `energy`, `distance` (along the line of sight), `mach`.
+- **Where:** a distance (`600yd`), a time (`0.8s`), `near zero` (rising through the line of sight), `far zero` (falling through it), `highest` (the highest point above the line of sight), `apex` (above the ground), `transonic` (mach 1.2), `subsonic` (mach 1.0), `mach 1.5`, `rising to -4in`, `falling to -4in`, or where any measure first passes a value: `energy 1000ft-lb`, `velocity=1800fps`, `height 1in falling`.
 
-A question about a point the bullet never reaches is answered `none`.
+### Questions
+
+```
+MEASURE [UNIT] at WHERE                  the measure at one point
+MEASURE [UNIT] where CONDITION           the measure at every point where the condition holds
+KEY [UNIT] where CONDITION at WHERE      every value of an input that makes the condition hold there
+CONDITION:  MEASURE=VALUE [rising|falling]   (spaces around = are optional)
+```
+
+- `--ask "distance yd at far zero"` asks about one point. If the bullet never gets there, the answer is `none`.
+- `--ask "distance yd where energy=1000ft-lb"` finds every place, from the muzzle to `settings.max_time`, where the energy passes 1000 ft-lb, and says which way it was going. `rising` or `falling` keeps only those. Where a measure only touches the value, as at the highest point, two crossings merge and their uncertainties grow large.
+- `--ask "wind.from_right mph where right=2in at 1000yd"` solves for an input: the key is made unknown, the condition is added as an exact constraint, and the problem is solved again, so the uncertainty comes from everything else. The key's whole range is searched, so every solution is found: `rifle.elevation deg where height=0in at 600yd` has a low and a high angle (the high one needs a long `settings.max_time`). Asking for `rifle.elevation` or `rifle.azimuth` drops that part of the zero, as moving the zero does. The keys are `load.velocity`, `load.bc`, `rifle.elevation`, `rifle.azimuth`, `rifle.sight_height`, `shot.look_angle`, `weather.temperature`, `weather.station_pressure`, `weather.humidity`, `wind.from_right` and `wind.head`.
+
+The last two kinds are answered with every solution: none, one or several, and the answer says how many. When there are none, it says what the measure did instead:
+
+```bash
+backsight solve tikka.toml eldm-140.toml @std --ask "distance yd where energy=1000ft-lb" --ask "distance yd where energy=5000ft-lb"
+```
+
+```
+  answers
+    distance where energy = 1000 ft-lb: 1 solution
+      falling  694 yd  ±10
+    distance where energy = 5000 ft-lb: no solutions
+      the energy ran from 2283 ft-lb to 89 ft-lb over the whole flight, 30 s (settings.max_time)
+```
+
+A question that cannot be worked out at all is an error, not "no solutions": an energy without `load.mass`, a name that is not a measure or a key, or a value without its unit.
 
 ## Examples
 
@@ -190,7 +217,7 @@ max_time = "30s"         # give up after this flight time
 at        = "600yd"      # a distance, a time, or a place such as "subsonic"
 elevation = "3.9mil"     # dialled up to hit
 windage   = "0.2mil+-0.1"
-# also: height, right (positions), velocity, time, energy, distance
+# also: height, right (positions), velocity, time, energy, distance, mach
 ```
 
 ### Uncertainties

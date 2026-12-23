@@ -490,7 +490,8 @@ fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
         "velocity 2600fps at 100yd",
     ];
     let r = std_run("freed-fit", "fit velocity", &fit).ok();
-    r.line("fitted", "against \"2700fps\" given (--set)");
+    r.line("fitted", "muzzle velocity")
+        .line("given", "\"2700fps\" (--set)");
     // --explain still prints a solve command that solve accepts.
     let mut explain = fit.to_vec();
     explain.push("--explain");

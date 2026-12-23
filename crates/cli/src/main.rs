@@ -12,6 +12,7 @@ mod ask;
 mod build;
 mod commands;
 mod input;
+mod invert;
 mod report;
 mod units;
 
@@ -96,7 +97,7 @@ struct SolveArgs {
     #[command(flatten)]
     inputs: Inputs,
     /// A question, e.g. --ask "distance yd at far zero"; repeat for more
-    #[arg(long = "ask", value_name = "MEASURE [UNIT] at WHERE")]
+    #[arg(long = "ask", value_name = "QUESTION")]
     ask: Vec<String>,
 }
 
