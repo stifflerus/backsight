@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Extreme and malformed input to the `backsight` command: values, ranges,
+//! questions, observations, files and option combinations. Physics and
+//! solver edge cases are tested in the core crate.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Run {
+    ok: bool,
+    out: String,
+    err: String,
+}
+
+impl Run {
+    /// Fails unless the command succeeded.
+    fn ok(self) -> Self {
+        assert!(self.ok, "failed:\n{}{}", self.out, self.err);
+        self
+    }
+    /// Fails unless the command failed with `text` in its error.
+    fn fails_with(self, text: &str) -> Self {
+        assert!(!self.ok, "succeeded, expected {text:?}:\n{}", self.out);
+        assert!(
+            self.err.contains(text),
+            "expected {text:?} in:\n{}",
+            self.err
+        );
+        self
+    }
+    /// Fails unless the output has a line starting with `start` (after
+    /// spaces) that contains `has`.
+    fn line(&self, start: &str, has: &str) -> &Self {
+        assert!(
+            self.out
+                .lines()
+                .map(str::trim_start)
+                .any(|l| l.starts_with(start) && l.contains(has)),
+            "no line starting {start:?} with {has:?} in\n{}",
+            self.out
+        );
+        self
+    }
+}
+
+const TIKKA: &str = include_str!("../samples/tikka.toml");
+const ELDM: &str = include_str!("../samples/eldm-140.toml");
+
+/// A fresh directory with the sample rifle and load, plus `files`.
+fn dir(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("edge-{test}"));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("tikka.toml"), TIKKA).unwrap();
+    std::fs::write(d.join("eldm-140.toml"), ELDM).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(d.join(name), bytes).unwrap();
+    }
+    d
+}
+
+fn run_in(d: &Path, args: &[&str]) -> Run {
+    let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
+        .args(args)
+        .current_dir(d)
+        .output()
+        .unwrap();
+    Run {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into_owned(),
+        err: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// Runs `command` (one or more words) on the sample rifle and load with
+/// @std, then `rest`.
+fn std_run(test: &str, command: &str, rest: &[&str]) -> Run {
+    let d = dir(test, &[]);
+    let mut args: Vec<&str> = command.split(' ').collect();
+    args.extend(["tikka.toml", "eldm-140.toml", "@std"]);
+    args.extend_from_slice(rest);
+    run_in(&d, &args)
+}
+
+fn number_after(line: &str, label: &str) -> f64 {
+    let rest = line
+        .split(label)
+        .nth(1)
+        .unwrap_or_else(|| panic!("{label} in {line}"));
+    rest.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// The value of the answer line starting with `label`.
+fn answer(r: &Run, label: &str) -> f64 {
+    let line = r
+        .out
+        .lines()
+        .map(str::trim_start)
+        .find(|l| l.starts_with(label))
+        .unwrap_or_else(|| panic!("no {label:?} in\n{}", r.out));
+    number_after(line, label)
+}
+
+// ---- values ----
+
+#[test]
+fn values_that_are_not_finite_numbers_are_refused() {
+    for (value, error) in [
+        ("NaNfps", "does not start with a number"),
+        ("inffps", "does not start with a number"),
+        ("1e309fps", "is not a finite number"),
+        ("", "does not start with a number"),
+        ("fps", "does not start with a number"),
+        ("2710,5fps", "unknown unit"),
+        ("0x10fps", "unknown unit"),
+    ] {
+        std_run(
+            "finite",
+            "check",
+            &["--set", &format!("load.velocity={value}")],
+        )
+        .fails_with(error);
+    }
+}
+
+#[test]
+fn uncertainties_must_be_positive_and_of_the_same_kind() {
+    for (value, error) in [
+        ("2710fps+-0", "must be above zero"),
+        ("2710fps+--5", "must be above zero"),
+        ("2710fps+-5yd", "yd is a length, but a speed is needed"),
+        ("2710fps+-10+-5", "unknown unit"),
+    ] {
+        std_run(
+            "sigma",
+            "check",
+            &["--set", &format!("load.velocity={value}")],
+        )
+        .fails_with(error);
+    }
+}
+
+#[test]
+fn number_forms_that_are_accepted() {
+    for value in [
+        "2710fps±5",
+        "2710FPS",
+        "2710.fps",
+        "2.71e3fps",
+        "2710 fps",
+        "2710 fps +- 5 fps",
+    ] {
+        std_run(
+            "forms",
+            "check",
+            &["--set", &format!("load.velocity={value}")],
+        )
+        .ok()
+        .line("Free", "0");
+    }
+    std_run("forms", "check", &["--set", "load.bc=.3"]).ok();
+    std_run("forms", "check", &["--set", "load.bc=0.3+-200%"]).ok();
+}
+
+#[test]
+fn a_clock_direction_has_hours_from_0_to_12() {
+    for hour in ["13", "-1"] {
+        std_run(
+            "clock",
+            "check",
+            &[
+                "--set",
+                "wind.speed=5mph",
+                "--set",
+                &format!("wind.from={hour} o'clock"),
+            ],
+        )
+        .fails_with("the hour must be from 0 to 12");
+    }
+}
+
+#[test]
+fn physically_impossible_values_are_refused() {
+    for set in [
+        "load.velocity=0fps",
+        "load.velocity=-2710fps",
+        "load.velocity=20000fps",
+        "load.bc=0",
+        "load.bc=-0.3",
+        "weather.temperature=-300C",
+        "weather.temperature=0K",
+        "weather.humidity=150%",
+        "weather.humidity=-10%",
+        "weather.station_pressure=0Pa",
+        "settings.step=0m",
+        "settings.max_time=0s",
+        "shot.look_angle=400deg",
+        "rifle.sight_height=10ft",
+        "rifle.zero=-100yd",
+    ] {
+        let r = std_run("impossible", "solve", &["--set", set]);
+        assert!(!r.ok, "{set} was accepted:\n{}", r.out);
+    }
+}
+
+// ---- table ranges ----
+
+#[test]
+fn a_range_of_one_point_has_one_row() {
+    let r = std_run("one-row", "table", &["--range", "0..0yd", "--csv"]).ok();
+    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
+    let r = std_run("one-row", "table", &["--range", "500yd..500yd", "--csv"]).ok();
+    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
+}
+
+#[test]
+fn malformed_ranges_are_refused() {
+    for (range, error) in [
+        ("500..100yd", "must run upward"),
+        ("100yd", "write a range like"),
+        ("0..1s", "a length is needed"),
+        ("-100..300yd", "must run upward"),
+    ] {
+        std_run("bad-range", "table", &[&format!("--range={range}")]).fails_with(error);
+    }
+}
+
+#[test]
+fn a_range_may_mix_units() {
+    // 100 m is 109.4 yd; rows every 50 yd from there, up to 300 yd.
+    let r = std_run(
+        "mixed",
+        "table",
+        &["--range", "100m..300yd", "--step", "50yd", "--csv"],
+    )
+    .ok();
+    let first: Vec<f64> = r
+        .out
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(first.len(), 4, "{}", r.out);
+    assert!((first[0] - 109.361).abs() < 0.01, "{first:?}");
+}
+
+#[test]
+fn unknown_columns_and_units_are_refused() {
+    std_run("show", "table", &["--show", "drop in"]).fails_with("unknown column \"drop\"");
+    std_run("show", "table", &["--show", ""]).fails_with("unknown column");
+    std_run("show", "table", &["--show", "height furlong"]).fails_with("unknown unit");
+}
+
+#[test]
+fn units_must_be_imperial_or_metric() {
+    std_run("units", "solve", &["--units", "furlong"]).fails_with("possible values");
+}
+
+// ---- dope, zero, mpbr ----
+
+#[test]
+fn dope_needs_a_distance_past_the_muzzle() {
+    std_run("dope", "dope", &["--at", "0yd"]).fails_with("not defined at the muzzle");
+    std_run("dope", "dope", &["--at", "650"]).fails_with("has no unit");
+    std_run("dope", "dope", &["--at", "1s"]).fails_with("a length is needed");
+    std_run("dope", "dope", &["--at", "300yd,600yd"]).fails_with("unknown unit");
+    std_run("dope", "dope", &["--at", "650yd+-5yd"]).fails_with("cannot have an uncertainty");
+}
+
+#[test]
+fn dope_with_and_without_a_space_agree() {
+    let a = std_run("dope-space", "dope", &["--at", "650yd"]).ok();
+    let b = std_run("dope-space", "dope", &["--at", "650 yd"]).ok();
+    assert_eq!(a.out, b.out);
+}
+
+#[test]
+fn dope_far_out_still_answers() {
+    let r = std_run("dope-far", "dope", &["--at", "3000yd"]).ok();
+    let v = answer(&r, "velocity");
+    assert!((600.0..900.0).contains(&v), "{}", r.out);
+}
+
+#[test]
+fn moving_the_zero_far_lobs_the_bullet() {
+    let r = std_run("move-far", "zero", &["--move", "5000yd"]).ok();
+    r.line("Moved to 5000 yd", "dial up")
+        .line("far zero", "5000 yd");
+    std_run("move-0", "zero", &["--move", "0yd"]).fails_with("not defined at the muzzle");
+}
+
+#[test]
+fn moving_the_zero_to_where_it_is_dials_nothing() {
+    let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
+    let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
+    assert!(line.contains(" 0.00 mil"), "{line}");
+}
+
+#[test]
+fn the_vital_zone_must_be_a_positive_height() {
+    for vital in ["0in", "-8in", "8in+-1"] {
+        std_run("vital", "mpbr", &[&format!("--vital={vital}")]).fails_with("above zero");
+    }
+    std_run("vital", "mpbr", &["--vital", "8"]).fails_with("has no unit");
+}
+
+#[test]
+fn a_tiny_vital_zone_is_a_narrow_band_around_the_top() {
+    let r = std_run("vital-tiny", "mpbr", &["--vital", "0.01in"]).ok();
+    let near = answer(&r, "near limit");
+    let top = answer(&r, "highest point");
+    let far = answer(&r, "MPBR");
+    assert!(near < top && top < far && far - near < 20.0, "{}", r.out);
+}
+
+#[test]
+fn a_vital_zone_twice_the_sight_height_starts_at_the_muzzle() {
+    for vital in ["3.8in", "100ft", "1km"] {
+        std_run("vital-big", "mpbr", &["--vital", vital])
+            .ok()
+            .line("near limit", "muzzle");
+    }
+}
+
+#[test]
+fn mpbr_in_metric() {
+    std_run(
+        "mpbr-metric",
+        "mpbr",
+        &["--units", "metric", "--vital", "20cm"],
+    )
+    .ok()
+    .line("highest point", "10 cm above")
+    .line("MPBR", " m ");
+}
+
+// ---- questions ----
+
+#[test]
+fn malformed_questions_are_refused() {
+    for (ask, error) in [
+        ("distance at mach 0", "must be above 0"),
+        ("distance at mach inf", "must be above 0"),
+        ("distance at mach NaN", "must be above 0"),
+        (
+            "distance at at far zero",
+            "is not a point on the trajectory",
+        ),
+        ("distance mil at far zero", "a length is needed"),
+        ("distance furlong at far zero", "unknown unit"),
+        ("distance yd extra at far zero", "write a question as"),
+        ("", "write a question as"),
+    ] {
+        std_run("bad-ask", "solve", &["--ask", ask]).fails_with(error);
+    }
+    std_run("bad-ask", "solve", &["--ask", "velocity at -1s"]).fails_with("behind");
+}
+
+#[test]
+fn questions_about_places_never_reached_answer_none() {
+    for ask in [
+        "distance at mach 5",
+        "distance at mach 1e9",
+        "distance at rising to 1in",
+        "distance at rising to -5in",
+        "distance at falling to 1in",
+        "velocity at 1e6s",
+    ] {
+        let r = std_run("never", "solve", &["--ask", ask]).ok();
+        let line = r.out.lines().last().unwrap();
+        assert!(line.trim_end().ends_with("none"), "{ask}: {line}");
+    }
+}
+
+#[test]
+fn questions_at_extreme_places_are_answered() {
+    let r = std_run(
+        "extreme-ask",
+        "solve",
+        &[
+            "--ask",
+            "distance yd at falling to -1km",
+            "--ask",
+            "distance yd at mach 2.4",
+            "--ask",
+            "velocity fps at 0s",
+            "--ask",
+            "distance yd at 600yd",
+            "--ask",
+            "distance yd at apex",
+        ],
+    )
+    .ok();
+    assert!(answer(&r, "distance at falling to -1 km") > 4000.0);
+    assert!(answer(&r, "distance at mach 2.4") < 50.0);
+    assert_eq!(answer(&r, "velocity at 0 s"), 2710.0);
+    assert_eq!(answer(&r, "distance at 600 yd"), 600.0);
+    assert!(answer(&r, "distance at the apex") < 100.0);
+}
+
+#[test]
+fn energy_needs_a_mass() {
+    let d = dir("no-mass", &[]);
+    run_in(
+        &d,
+        &[
+            "solve",
+            "tikka.toml",
+            "@std",
+            "--set",
+            "load.drag=G7",
+            "--set",
+            "load.bc=0.3",
+            "--set",
+            "load.velocity=2700fps",
+            "--ask",
+            "energy at 100yd",
+        ],
+    )
+    .fails_with("needs load.mass");
+}
+
+// ---- observations and fitting ----
+
+#[test]
+fn malformed_observations_are_refused() {
+    std_run("bad-obs", "solve", &["--observe", "elevation 1mil at 0yd"]).fails_with("muzzle");
+    std_run("bad-obs", "fit bc", &[]).fails_with("needs observations");
+    std_run(
+        "bad-obs",
+        "fit bc",
+        &["--observe", "elevation -5mil at 600yd"],
+    )
+    .fails_with("no values of the unknowns reach the observations");
+}
+
+#[test]
+fn a_far_off_observation_fits_but_is_far_from_the_value_given() {
+    let r = std_run(
+        "far-off",
+        "fit bc",
+        &["--observe", "elevation 50mil at 600yd"],
+    )
+    .ok();
+    let line = r.out.lines().find(|l| l.contains("σ apart")).unwrap();
+    let apart = line.split(": ").last().unwrap();
+    let sigmas: f64 = apart
+        .trim_end_matches("σ apart")
+        .parse()
+        .unwrap_or_else(|_| panic!("{line:?}"));
+    assert!(sigmas > 100.0, "{line}");
+}
+
+#[test]
+fn conflicting_observations_are_reported_as_inconsistent() {
+    std_run(
+        "conflict",
+        "fit bc",
+        &[
+            "--observe",
+            "elevation 3.9mil+-0.05 at 600yd",
+            "--observe",
+            "elevation 5mil+-0.05 at 600yd",
+        ],
+    )
+    .ok()
+    .line("Inconsistent", "misses by");
+}
+
+#[test]
+fn an_observation_too_loose_to_matter_leaves_the_unknown_free() {
+    std_run(
+        "loose",
+        "fit bc",
+        &["--observe", "elevation 3.9mil+-1000mil at 600yd"],
+    )
+    .fails_with("1 free");
+}
+
+#[test]
+fn a_tight_observation_gives_a_tight_fit() {
+    let r = std_run(
+        "tight",
+        "fit velocity",
+        &["--observe", "velocity 2600fps+-0.1fps at 100yd"],
+    )
+    .ok();
+    r.line("fitted", "±0.1");
+}
+
+#[test]
+fn observations_at_events() {
+    std_run(
+        "at-events",
+        "solve",
+        &[
+            "--free",
+            "load.velocity",
+            "--observe",
+            "time 0.05s at near zero",
+        ],
+    )
+    .ok();
+    std_run(
+        "at-events",
+        "solve",
+        &[
+            "--drop",
+            "rifle.zero.height",
+            "--observe",
+            "distance 150yd at highest",
+        ],
+    )
+    .ok();
+}
+
+// ---- files ----
+
+#[test]
+fn an_empty_file_is_fine_to_check() {
+    let d = dir("empty", &[("empty.toml", b"")]);
+    run_in(&d, &["check", "empty.toml", "@std"])
+        .ok()
+        .line(
+            "Free",
+            "5 (involving muzzle velocity, BC, elevation, azimuth, sight height)",
+        )
+        .line("give", "rifle.sight_height");
+}
+
+#[test]
+fn a_byte_order_mark_and_windows_line_ends_are_read() {
+    let d = dir(
+        "bom",
+        &[("bom.toml", b"\xef\xbb\xbf[load]\r\ndrag = \"G7\"\r\n")],
+    );
+    let r = run_in(&d, &["check", "bom.toml"]).ok();
+    assert!(!r.out.contains("load.drag: say G1 or G7"), "{}", r.out);
+}
+
+#[test]
+fn unreadable_files_are_named() {
+    let d = dir(
+        "unreadable",
+        &[("bad.toml", b"[load]\ndrag = \"G7\xff\"\n")],
+    );
+    run_in(&d, &["check", "bad.toml"]).fails_with("bad.toml: stream did not contain valid UTF-8");
+    run_in(&d, &["check", "."]).fails_with("Is a directory");
+    run_in(&d, &["check", "missing.toml"]).fails_with("missing.toml");
+    run_in(&d, &["check", "./@x"]).fails_with("./@x");
+}
+
+#[test]
+fn the_same_value_twice_is_refused_with_both_places() {
+    let d = dir("twice", &[]);
+    run_in(&d, &["check", "tikka.toml", "tikka.toml"])
+        .fails_with("rifle.sight_height is given twice")
+        .fails_with("tikka.toml:3");
+}
+
+#[test]
+fn toml_mistakes_are_refused() {
+    for (text, error) in [
+        (
+            "[load]\ndrag = \"G7\"\n[load]\nbc = \"0.3\"\n",
+            "duplicate key",
+        ),
+        (
+            "[load]\ndrag = \"G7\"\nbc = \"0.3\"\nbc = \"0.4\"\n",
+            "duplicate key",
+        ),
+        ("[load]\ndrag = [\"G7\"]\n", "load.drag should be a string"),
+        ("[load]\ndrag = \"G2\"\n", "must be G1 or G7"),
+        ("[load]\nbc = nan\n", "does not start with a number"),
+        ("[load]\nbc = \"nan\"\n", "does not start with a number"),
+        ("[[observe]]\nelevation = \"3mil\"\n", "missing field `at`"),
+        (
+            "[[observe]]\nat = 600\nelevation = \"3mil\"\n",
+            "is not a point on the trajectory",
+        ),
+        (
+            "[observe]\nat = \"600yd\"\nelevation = \"3mil\"\n",
+            "expected a sequence",
+        ),
+    ] {
+        let d = dir("toml", &[("x.toml", text.as_bytes())]);
+        run_in(&d, &["check", "x.toml"]).fails_with(error);
+    }
+}
+
+#[test]
+fn toml_forms_that_are_accepted() {
+    for text in [
+        "load.drag = \"G7\"\nload.bc = \"0.3\"\n",
+        "[load]\ndrag = \"g7\"\n",
+        "[load]\ndrag = \"G7\"\nbc = 0.3\n",
+    ] {
+        let d = dir("toml-ok", &[("x.toml", text.as_bytes())]);
+        let r = run_in(&d, &["check", "x.toml"]).ok();
+        assert!(
+            !r.out.contains("Missing      load.drag"),
+            "{text}\n{}",
+            r.out
+        );
+    }
+}
+
+#[test]
+fn unknown_presets_list_the_known_ones() {
+    let d = dir("presets", &[]);
+    run_in(&d, &["check", "@"]).fails_with("there are @level, @calm, @icao, @metro, @stp, @std");
+    run_in(&d, &["check", "@nope"]).fails_with("unknown preset @nope");
+}
+
+#[test]
+fn an_explained_command_survives_awkward_file_names() {
+    let name = "my rifle $HOME \"q\" 'x'.toml";
+    let d = dir("awkward", &[(name, TIKKA.as_bytes())]);
+    let direct = run_in(
+        &d,
+        &["mpbr", name, "eldm-140.toml", "@std", "--vital", "8in"],
+    )
+    .ok();
+    let explained = run_in(
+        &d,
+        &[
+            "mpbr",
+            name,
+            "eldm-140.toml",
+            "@std",
+            "--vital",
+            "8in",
+            "--explain",
+        ],
+    )
+    .ok();
+    let words = shell_words(explained.out.trim());
+    assert_eq!(words[0], "backsight");
+    assert_eq!(words[2], name);
+    let again = run_in(
+        &d,
+        &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .ok();
+    let last = |r: &Run| r.out.lines().last().unwrap().to_string();
+    assert!(
+        last(&again).contains(&answer(&direct, "MPBR").to_string()),
+        "{}",
+        again.out
+    );
+}
+
+/// Splits a command line the way a POSIX shell would, for double quotes and
+/// backslash escapes.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars();
+    let mut any = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            '\\' if quoted => word.push(chars.next().unwrap()),
+            '\'' if !quoted => {
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    word.push(c);
+                }
+                any = true;
+            }
+            ' ' if !quoted => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            c => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+// ---- --set, --free and --drop ----
+
+#[test]
+fn unknown_keys_list_every_key() {
+    for flag in ["--free", "--set", "--drop"] {
+        let value = if flag == "--set" {
+            "load.colour=red"
+        } else {
+            "load.colour"
+        };
+        std_run("keys", "check", &[flag, value])
+            .fails_with("unknown key load.colour")
+            .fails_with("settings.max_time");
+    }
+}
+
+#[test]
+fn malformed_set_flags_are_refused() {
+    std_run("set", "check", &["--set", "load.bc"]).fails_with("write it as key=value");
+    std_run("set", "check", &["--set", "load.bc==0.3"]).fails_with("does not start with a number");
+    std_run("set", "check", &["--set", "wind.from=a=b"]).fails_with("clock direction");
+}
+
+#[test]
+fn contradictory_flags_are_refused() {
+    std_run(
+        "contra",
+        "check",
+        &["--drop", "load.bc", "--set", "load.bc=0.3"],
+    )
+    .fails_with("load.bc is both --set and --drop");
+}
+
+#[test]
+fn some_keys_cannot_be_freed() {
+    for key in ["load.mass", "load.drag", "settings.step"] {
+        std_run("unfree", "check", &["--free", key])
+            .fails_with("not something the solver can find");
+    }
+    std_run("unfree", "check", &["--free", "wind.speed"])
+        .fails_with("free wind.from_right, wind.head, or all of wind");
+}
+
+#[test]
+fn freeing_many_counts_them_all() {
+    std_run(
+        "many-free",
+        "check",
+        &[
+            "--free",
+            "weather.temperature",
+            "--free",
+            "weather.station_pressure",
+            "--free",
+            "weather.humidity",
+        ],
+    )
+    .ok()
+    .line("Free", "3");
+    std_run("many-free", "check", &["--drop", "rifle.zero"])
+        .ok()
+        .line("Free", "2");
+}
+
+#[test]
+fn freeing_twice_is_the_same_as_once_with_a_note() {
+    let once = std_run("free-twice", "check", &["--free", "load.bc"]).ok();
+    let twice = std_run(
+        "free-twice",
+        "check",
+        &["--free", "load.bc", "--free", "load.bc"],
+    )
+    .ok();
+    twice.line("note", "load.bc was not given, so it is already unknown");
+    let rest = |r: &Run| -> Vec<String> {
+        r.out
+            .lines()
+            .filter(|l| !l.starts_with("note"))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(rest(&once), rest(&twice));
+}
+
+#[test]
+fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
+    let plain = std_run("drop-absent", "check", &[]).ok();
+    let dropped = std_run("drop-absent", "check", &["--drop", "weather.altitude"]).ok();
+    dropped.line(
+        "note",
+        "weather.altitude was not given, so there is nothing to drop",
+    );
+    assert!(dropped.out.ends_with(&plain.out), "{}", dropped.out);
+}
+
+#[test]
+fn giving_elevation_as_well_as_a_zero_can_be_inconsistent() {
+    std_run("elev-zero", "solve", &["--set", "rifle.elevation=2mil"])
+        .ok()
+        .line("Inconsistent", "zero (height) at 100 yd");
+}
