@@ -12,6 +12,7 @@ mod ask;
 mod build;
 mod commands;
 mod input;
+mod invert;
 mod report;
 mod units;
 
@@ -92,8 +93,9 @@ pub struct Recipe {
 struct SolveArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// A question about the solved trajectory, e.g. --ask "distance yd at far zero"; repeat for more
-    #[arg(long = "ask", value_name = "MEASURE [UNIT] at WHERE")]
+    /// A question, e.g. --ask "distance yd at far zero", --ask "distance yd where energy=1000ft-lb",
+    /// --ask "wind.from_right mph where right=2in at 1000yd"; repeat for more
+    #[arg(long = "ask", value_name = "QUESTION")]
     ask: Vec<String>,
 }
 

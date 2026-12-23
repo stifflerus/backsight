@@ -17,6 +17,8 @@ pub enum Dim {
     Fraction,
     Time,
     Energy,
+    /// A plain number with no unit, such as a Mach number.
+    Number,
 }
 
 impl Dim {
@@ -32,6 +34,7 @@ impl Dim {
             Dim::Fraction => "fraction",
             Dim::Time => "time",
             Dim::Energy => "energy",
+            Dim::Number => "number",
         }
     }
 
@@ -48,6 +51,7 @@ impl Dim {
             Dim::Fraction => "%",
             Dim::Time => "s, ms",
             Dim::Energy => "ft-lb, J",
+            Dim::Number => "no unit",
         }
     }
 }
@@ -134,6 +138,10 @@ fn find(name: &str) -> Option<&'static Unit> {
 
 /// Converts an SI value to a named unit, for display.
 pub fn to_unit(si: f64, name: &str) -> f64 {
+    // A plain number, such as a Mach number, has no unit.
+    if name.is_empty() {
+        return si;
+    }
     let u = find(name).unwrap_or_else(|| panic!("unknown display unit {name}"));
     (si - u.offset) / u.scale
 }
@@ -187,7 +195,7 @@ pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
 fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Unit>, String> {
     if unit_text.is_empty() {
         return match dim {
-            Dim::Bc => Ok(None),
+            Dim::Bc | Dim::Number => Ok(None),
             // A bare 1 could be 1 % or all of it: never guess.
             // A bare humidity is a fraction, 0.78 for 78%. A bare number
             // above 1 is surely a percentage missing its sign: say so.

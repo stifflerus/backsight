@@ -35,6 +35,8 @@ pub const DEFAULT_TIME_SIGMA_S: f64 = 1e-3;
 pub const DEFAULT_DISTANCE_SIGMA_M: f64 = 1.0;
 /// Default 1σ of an energy observation, as a fraction of its value: 1 %.
 pub const DEFAULT_ENERGY_SIGMA_FRACTION: f64 = 0.01;
+/// Default 1σ of a Mach number observation: 0.01.
+pub const DEFAULT_MACH_SIGMA: f64 = 0.01;
 
 /// A physical value that a problem can fix or solve for.
 ///
@@ -242,6 +244,8 @@ pub enum Measure {
     TimeS,
     /// Kinetic energy. Needs [`Problem::mass_kg`].
     EnergyJ,
+    /// Speed through the air as a multiple of the local speed of sound.
+    Mach,
 }
 
 /// Something seen or measured at one point of the trajectory.
@@ -283,7 +287,7 @@ impl<R: Real> Observation<R> {
     /// The uncertainty used when none is given: 0.1 mil for angles; the same
     /// angle times the distance for heights and windage at a distance (at
     /// least 1 mm), or 1 cm at other events; 1 m/s, 1 ms, 1 m, and 1 % of an
-    /// energy. The constants are in this module.
+    /// energy, 0.01 of a Mach number. The constants are in this module.
     pub fn default_sigma(&self) -> R {
         let c = R::from_f64;
         match self.measure {
@@ -300,6 +304,7 @@ impl<R: Real> Observation<R> {
             Measure::SpeedMps => c(DEFAULT_SPEED_SIGMA_MPS),
             Measure::TimeS => c(DEFAULT_TIME_SIGMA_S),
             Measure::EnergyJ => self.value.abs() * c(DEFAULT_ENERGY_SIGMA_FRACTION),
+            Measure::Mach => c(DEFAULT_MACH_SIGMA),
         }
     }
 
@@ -373,18 +378,24 @@ impl<D: Real> Storage<D> {
     }
 }
 
-fn lift_event<R: Real, D: Real + From<R>>(event: Event<R>) -> Event<D> {
-    match event {
+/// An event in another number type, for a flight. A crossing of an energy
+/// becomes the crossing of the speed that gives it, which needs the mass.
+pub(crate) fn lift_event<R: Real, D: Real + From<R>>(
+    event: Event<R>,
+    mass: Option<D>,
+) -> Result<Event<D>, Error> {
+    Ok(match event {
         Event::Distance(x) => Event::Distance(D::from(x)),
         Event::Time(x) => Event::Time(D::from(x)),
         Event::MaxOrdinate => Event::MaxOrdinate,
         Event::Apex => Event::Apex,
-        Event::RisingThroughSight => Event::RisingThroughSight,
-        Event::FallingThroughSight => Event::FallingThroughSight,
-        Event::MachBelow(x) => Event::MachBelow(D::from(x)),
-        Event::FallingToHeight(x) => Event::FallingToHeight(D::from(x)),
-        Event::RisingToHeight(x) => Event::RisingToHeight(D::from(x)),
-    }
+        Event::Crossing(Measure::EnergyJ, e, d) => {
+            let m = mass.ok_or(Error::InvalidInput("mass_kg"))?;
+            let e = D::from(e).max(D::zero());
+            Event::Crossing(Measure::SpeedMps, (D::from_f64(2.0) * e / m).sqrt(), d)
+        }
+        Event::Crossing(m, x, d) => Event::Crossing(m, D::from(x), d),
+    })
 }
 
 impl<'a, R: Real> Problem<'a, R> {
@@ -429,6 +440,15 @@ impl<'a, R: Real> Problem<'a, R> {
             Quantity::StationPressurePa => Ok(weather()?.station_pressure_pa),
             Quantity::Humidity => Ok(weather()?.humidity),
         }
+    }
+
+    /// A measure at a point of the trajectory, with every quantity at the
+    /// problem's current value: no solving, and no uncertainty.
+    pub fn model(&self, at: Event<R>, measure: Measure) -> Result<R, Error> {
+        let mut out = [R::zero()];
+        let o = Observation::new(at, measure, R::zero());
+        self.evaluate(&self.values(), &[o], &mut out)?;
+        Ok(out[0])
     }
 
     /// Every quantity's value. Those the problem cannot have are NaN, and are
@@ -586,7 +606,7 @@ impl<'a, R: Real> Problem<'a, R> {
         // Everything else gets a flight of its own.
         for (i, o) in observations.iter().enumerate() {
             if !matches!(o.at, Event::Distance(_)) {
-                let sample = shot.fly()?.advance_to(lift_event(o.at))?;
+                let sample = shot.fly()?.advance_to(lift_event(o.at, mass)?)?;
                 out[i] = measure(&sample, o.measure, mass)?;
             }
         }
@@ -628,7 +648,8 @@ impl<'a, R: Real> Problem<'a, R> {
         for o in self.observations {
             check(o.value.is_finite(), "observation value")?;
             check(positive(o.sigma()), "observation sigma")?;
-            if o.measure == Measure::EnergyJ {
+            let energy_at = matches!(o.at, Event::Crossing(Measure::EnergyJ, ..));
+            if o.measure == Measure::EnergyJ || energy_at {
                 check(self.mass_kg.is_some_and(positive), "mass_kg")?;
             }
         }
@@ -654,7 +675,11 @@ pub(crate) const ALL: [Quantity; Quantity::COUNT] = [
     Quantity::Humidity,
 ];
 
-fn measure<D: Real>(s: &Sample<D>, measure: Measure, mass: Option<D>) -> Result<D, Error> {
+pub(crate) fn measure<D: Real>(
+    s: &Sample<D>,
+    measure: Measure,
+    mass: Option<D>,
+) -> Result<D, Error> {
     let muzzle = Error::InvalidInput("angle observed at the muzzle");
     Ok(match measure {
         Measure::HeightM => s.position_m.y,
@@ -665,5 +690,6 @@ fn measure<D: Real>(s: &Sample<D>, measure: Measure, mass: Option<D>) -> Result<
         Measure::SpeedMps => s.speed_mps(),
         Measure::TimeS => s.time_s,
         Measure::EnergyJ => s.energy_j(mass.ok_or(Error::InvalidInput("mass_kg"))?),
+        Measure::Mach => s.mach,
     })
 }

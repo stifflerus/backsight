@@ -469,9 +469,9 @@ fn zero_crossings_match_the_core_library() {
     let mut s = truth();
     s.elevation_rad = s.zero_elevation(units::yards(200.0), 0.0).unwrap();
     let mut f = s.fly().unwrap();
-    let near = f.advance_to(Event::RisingThroughSight).unwrap();
+    let near = f.advance_to(Event::near_zero()).unwrap();
     let top = f.advance_to(Event::MaxOrdinate).unwrap();
-    let far = f.advance_to(Event::FallingThroughSight).unwrap();
+    let far = f.advance_to(Event::far_zero()).unwrap();
     let mm = |m: f64| m * 1000.0;
     let near_mm = number_after(&r.out, "distance at the near zero");
     assert!((near_mm - mm(near.position_m.x)).abs() <= 2.0, "{near_mm}");
@@ -572,7 +572,7 @@ fn an_observation_at_an_event_is_data() {
     let subsonic = t
         .fly()
         .unwrap()
-        .advance_to(Event::MachBelow(1.0))
+        .advance_to(Event::mach_below(1.0))
         .unwrap()
         .position_m
         .x;

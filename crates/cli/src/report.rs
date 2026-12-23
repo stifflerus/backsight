@@ -23,7 +23,7 @@ impl System {
     }
 
     /// Unit and decimals for a quantity.
-    fn unit(self, q: Quantity) -> (&'static str, usize) {
+    pub fn unit(self, q: Quantity) -> (&'static str, usize) {
         let imperial = self == System::Imperial;
         match q {
             Quantity::MuzzleVelocityMps if imperial => ("fps", 0),
@@ -56,6 +56,7 @@ impl System {
             Observed::Energy if imperial => ("ft-lb", 0),
             Observed::Energy => ("J", 0),
             Observed::Distance => (self.distance(), 0),
+            Observed::Mach => ("", 2),
         }
     }
 
@@ -138,7 +139,24 @@ pub fn describe_at(at: At) -> String {
         At::Mach(m) => format!("mach {m}"),
         At::RisingTo(h, u) => format!("rising to {}", written(h, u)),
         At::FallingTo(h, u) => format!("falling to {}", written(h, u)),
+        At::Crossing(c) => describe_condition(c, " "),
     }
+}
+
+/// A condition in words: "energy 1000 ft-lb", "height = 1 in, falling",
+/// with `between` between the measure and its value.
+pub fn describe_condition(c: crate::input::Condition, between: &str) -> String {
+    let value = if c.unit.is_empty() {
+        plain(c.value)
+    } else {
+        format!("{} {}", plain(to_unit(c.value, c.unit)), unit_label(c.unit))
+    };
+    let way = match c.direction {
+        backsight_core::Direction::Rising => ", rising",
+        backsight_core::Direction::Falling => ", falling",
+        backsight_core::Direction::Either => "",
+    };
+    format!("{}{between}{value}{way}", c.observed.name())
 }
 
 pub fn describe_label(l: &Label) -> String {
@@ -396,23 +414,55 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// The answers to `--ask` questions, aligned.
+/// The answers to `--ask` questions, aligned. A question with a set of
+/// solutions gets a heading saying how many, and a line for each.
 pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
+    use crate::ask::{Answer, count};
     let mut out = String::new();
     if answered.is_empty() {
         return out;
     }
-    let rows: Vec<_> = answered
-        .iter()
-        .map(|(q, a)| {
-            let (value, rest) = q.format(*a);
-            (q.describe(), value, rest, String::new())
-        })
-        .collect();
     let _ = writeln!(out, "\n  answers");
-    for line in aligned(&rows).lines() {
-        let _ = writeln!(out, "  {line}");
+    let mut rows = Vec::new();
+    let flush = |rows: &mut Vec<Row>, out: &mut String| {
+        for line in aligned(rows).lines() {
+            let _ = writeln!(out, "  {line}");
+        }
+        rows.clear();
+    };
+    for (q, a) in answered {
+        match a {
+            Answer::Set(s) => {
+                flush(&mut rows, &mut out);
+                let more = if s.maybe_more { ", or more" } else { "" };
+                let _ = writeln!(out, "    {}: {}{more}", q.describe(), count(s.found.len()));
+                let found: Vec<Row> = s
+                    .found
+                    .iter()
+                    .map(|f| {
+                        let (value, rest) = q.format_value(f.value, f.sigma);
+                        let weak = if f.weak {
+                            "weak: too uncertain to rely on"
+                        } else {
+                            ""
+                        };
+                        (f.label.clone(), value, rest, weak.to_string())
+                    })
+                    .collect();
+                for line in aligned(&found).lines() {
+                    let _ = writeln!(out, "    {line}");
+                }
+                for note in &s.notes {
+                    let _ = writeln!(out, "      {note}");
+                }
+            }
+            _ => {
+                let (value, rest) = q.format(a);
+                rows.push((q.describe(), value, rest, String::new()));
+            }
+        }
     }
+    flush(&mut rows, &mut out);
     out
 }
 
@@ -551,6 +601,7 @@ impl Column {
             Observed::Time => "time",
             Observed::Energy => "energy",
             Observed::Distance => "distance",
+            Observed::Mach => "mach",
         };
         format!("{name} {}", self.unit)
     }
@@ -580,7 +631,9 @@ impl Column {
 /// Decimals to show a value in a unit with.
 pub fn places(unit: &str) -> usize {
     match unit.to_lowercase().as_str() {
-        "mil" | "mrad" => 2,
+        "lb/in2" => 3,
+        "mil" | "mrad" | "inhg" => 2,
+        "f" | "c" | "k" | "deg" | "hpa" | "kg/m2" => 1,
         "moa" | "in" | "cm" | "m/s" | "mph" | "km/h" | "ms" => 1,
         "s" | "sec" => 3,
         _ => 0,

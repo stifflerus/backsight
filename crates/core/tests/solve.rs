@@ -406,13 +406,13 @@ fn weather_and_events() {
     let subsonic = t
         .fly()
         .unwrap()
-        .advance_to(Event::MachBelow(1.0))
+        .advance_to(Event::mach_below(1.0))
         .unwrap()
         .position_m
         .x;
     let obs = [
         Observation::new(Event::Distance(800.0), Measure::TimeS, tof).with_sigma(1e-4),
-        Observation::new(Event::MachBelow(1.0), Measure::DistanceM, subsonic),
+        Observation::new(Event::mach_below(1.0), Measure::DistanceM, subsonic),
     ];
     let unknowns = [Unknown::new(Quantity::TemperatureK).with_guess(280.0)];
     let mut p = Problem::new(truth::<f64>());
@@ -644,4 +644,85 @@ fn a_combination_wider_than_its_valid_range_is_free() {
     // The solver takes no steps along the free direction, so the tailwind
     // stays far from the ±100 m/s bound it would otherwise be driven to.
     assert!(e[2].value.abs() < 5.0, "{}", e[2].value);
+}
+
+#[test]
+fn crossings_carry_uncertainty_and_agree_with_predictions() {
+    let mut shot = truth::<f64>();
+    shot.elevation_rad = 0.0;
+    let observations = [Observation::zero(200.0)];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::known(Quantity::MuzzleVelocityMps, 823.0, 5.0),
+    ];
+    let mut p = Problem::new(shot);
+    p.observations = &observations;
+    p.unknowns = &unknowns;
+    p.mass_kg = Some(0.009);
+    let s = p.solve().unwrap();
+
+    let blank = Crossing {
+        direction: Direction::Either,
+        prediction: Prediction {
+            value: 0.0,
+            sigma: 0.0,
+        },
+    };
+    let mut out = [blank; 4];
+    let found = s
+        .crossings(Measure::HeightM, 0.0, Measure::DistanceM, &mut out)
+        .unwrap();
+    assert_eq!(
+        found,
+        Crossings {
+            count: 2,
+            complete: true
+        }
+    );
+    let near = s.predict(Event::near_zero(), Measure::DistanceM).unwrap();
+    let far = s.predict(Event::far_zero(), Measure::DistanceM).unwrap();
+    assert_eq!(out[0].direction, Direction::Rising);
+    assert_eq!((out[0].prediction, out[1].prediction), (near, far));
+    assert!(near.sigma > 0.0 && near.sigma.is_finite());
+
+    // An energy is the speed that gives it.
+    let energy = 1500.0;
+    let speed = (2.0 * energy / 0.009_f64).sqrt();
+    s.crossings(Measure::EnergyJ, energy, Measure::DistanceM, &mut out)
+        .unwrap();
+    let by_speed = s
+        .predict(
+            Event::Crossing(Measure::SpeedMps, speed, Direction::Falling),
+            Measure::DistanceM,
+        )
+        .unwrap();
+    close(out[0].prediction.value, by_speed.value, 1e-9);
+    close(out[0].prediction.sigma, by_speed.sigma, 1e-9);
+    let by_energy = s
+        .predict(
+            Event::Crossing(Measure::EnergyJ, energy, Direction::Either),
+            Measure::SpeedMps,
+        )
+        .unwrap();
+    close(by_energy.value, speed, 1e-6);
+
+    // Never reached: no crossings, and the extent says why.
+    let found = s
+        .crossings(Measure::EnergyJ, 1e6, Measure::DistanceM, &mut out)
+        .unwrap();
+    assert_eq!(found.count, 0);
+    let e = s.extent(Measure::EnergyJ).unwrap();
+    close(e.first, 0.5 * 0.009 * 823.0 * 823.0, 1e-6);
+
+    // Too small an output says there are more.
+    let found = s
+        .crossings(Measure::HeightM, 0.0, Measure::DistanceM, &mut out[..1])
+        .unwrap();
+    assert_eq!(
+        found,
+        Crossings {
+            count: 1,
+            complete: false
+        }
+    );
 }
