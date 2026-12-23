@@ -513,6 +513,11 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
     // The zero is rounded to 1 yd, which moves the peak by about 0.05 in.
     assert!((top.position_m.y - units::inches(4.0)).abs() < units::inches(0.1));
     assert!((low.position_m.y + units::inches(4.0)).abs() < units::inches(0.3));
+    // Sighted in at 100 yd, the bullet is where the report says.
+    let at_100 = number_after(&r.out, "at 100 yd");
+    let there = s.at_distance(units::yards(100.0)).unwrap();
+    assert!((there.position_m.y - units::inches(at_100)).abs() < units::inches(0.1));
+    assert!(at_100 > 0.0 && at_100 <= 4.0, "{}", r.out);
 
     // The explained command gives the same answers.
     let e = run(&d, &args(&["mpbr"], &["--vital", "8 in", "--explain"]));
@@ -526,6 +531,7 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
         number_after(&r.out, "distance at falling to -4 in"),
         mpbr_yd
     );
+    assert_eq!(number_after(&r.out, "height at 100 yd"), at_100);
 }
 
 #[test]
