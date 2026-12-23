@@ -436,6 +436,10 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         plan.asks
             .push(format!("distance {d} at rising to -{half}{unit}"));
     }
+    // Most ranges are 100 yd or 100 m: where to put the bullet there for
+    // the zero that gives the MPBR.
+    plan.asks
+        .push(format!("height {} at 100{d}", system.small_length()));
     if spec.given.contains_key(&Key::Zero) {
         plan.drop.push("rifle.zero.height".into());
     }
@@ -482,6 +486,11 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
                 ),
             ));
         }
+        rows.push(row(
+            &format!("at 100 {d}"),
+            a.len() - 1,
+            &format!("sight in here on a 100 {d} range"),
+        ));
         rows.push(row("MPBR", 3, &format!("falls through -{half} {unit}")));
         out += &aligned(&rows);
         Ok(out)

@@ -476,6 +476,7 @@ fn mpbr_in_metric() {
     )
     .ok()
     .line("highest point", "10 cm above")
+    .line("at 100 m", " cm ")
     .line("MPBR", " m ");
 }
 
@@ -787,9 +788,13 @@ fn an_explained_command_survives_awkward_file_names() {
         &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .ok();
-    let last = |r: &Run| r.out.lines().last().unwrap().to_string();
+    let falling = again
+        .out
+        .lines()
+        .find(|l| l.contains("falling to"))
+        .unwrap();
     assert!(
-        last(&again).contains(&answer(&direct, "MPBR").to_string()),
+        falling.contains(&answer(&direct, "MPBR").to_string()),
         "{}",
         again.out
     );
