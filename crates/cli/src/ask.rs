@@ -9,7 +9,7 @@
 //!
 //! The last two are answered with every solution, which may be none.
 use crate::build::{event, measure};
-use crate::input::{At, Condition, Key, Kind, OBSERVED, Observed};
+use crate::input::{At, Condition, Key, Kind, OBSERVED, Observed, split_at_word};
 use crate::report::{self, System, describe_at, describe_condition, fixed, places};
 use crate::units::{self, to_unit, to_unit_difference};
 use backsight_core::{Crossing, Direction, Error, Prediction, Quantity, Solution};
@@ -124,13 +124,13 @@ impl Ask {
             )
         };
         let fail = |e: String| format!("--ask \"{text}\": {e}");
-        let (what, condition, at) = match text.split_once(" where ") {
-            Some((what, rest)) => match rest.split_once(" at ") {
+        let (what, condition, at) = match split_where(text) {
+            Some((what, rest)) => match split_at_word(rest) {
                 Some((c, at)) => (what, Some(c), Some(at)),
                 None => (what, Some(rest), None),
             },
             None => {
-                let (what, at) = text.split_once(" at ").ok_or_else(usage)?;
+                let (what, at) = split_at_word(text).ok_or_else(usage)?;
                 (what, None, Some(at))
             }
         };
@@ -166,8 +166,8 @@ impl Ask {
             }
             (Asked::Measure(o), None) => system.observed_unit(o).0.to_string(),
             (Asked::Measure(o), Some(u)) => {
-                units::parse(&format!("1 {u}"), o.dim()).map_err(fail)?;
-                u.to_string()
+                units::check_unit(u, o.dim()).map_err(fail)?;
+                canonical(u)
             }
             (Asked::Key(k), None) => {
                 let (q, _) = key_quantity(k).expect("checked");
@@ -175,9 +175,9 @@ impl Ask {
             }
             (Asked::Key(k), Some(u)) => {
                 if let Kind::Number(dim) = k.kind() {
-                    units::parse(&format!("1 {u}"), dim).map_err(fail)?;
+                    units::check_unit(u, dim).map_err(fail)?;
                 }
-                u.to_string()
+                canonical(u)
             }
         };
         let condition = match condition {
@@ -446,6 +446,17 @@ impl Ask {
             Answer::Set(s) => (count(s.found.len()), String::new()),
         }
     }
+}
+
+/// Splits a question at its first " where ", in any case.
+fn split_where(text: &str) -> Option<(&str, &str)> {
+    let i = text.to_ascii_lowercase().find(" where ")?;
+    Some((&text[..i], &text[i + 7..]))
+}
+
+/// A unit by its usual name, however it was written: "YD" is "yd".
+fn canonical(u: &str) -> String {
+    units::unit_of(&format!("1{u}")).unwrap_or(u).to_string()
 }
 
 /// What a measure is called in a sentence.
