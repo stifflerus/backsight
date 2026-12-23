@@ -10,6 +10,9 @@ use crate::{Dual, Error, Event, Measure, Observation, Problem, Quantity, Real, S
 /// makes a problem [inconsistent](Status::Inconsistent).
 pub const INCONSISTENT_SIGMAS: f64 = 5.0;
 
+/// An unknown takes part in a direction when its share of it is above this.
+const PART: f64 = 0.1;
+
 /// Most trajectory calculations in one solve.
 const MAX_EVALUATIONS: u32 = 100;
 
@@ -25,8 +28,10 @@ pub enum Status {
     /// [`Estimate::weak`].
     WeaklyDetermined,
     /// Some combination of unknowns is not fixed by the data: see
-    /// [`Estimate::free`]. The values are one solution among many, the one
-    /// nearest the starting point.
+    /// [`Estimate::free`]. That includes a combination the data fixes so
+    /// loosely that some unknown's 1σ along it is wider than its whole valid
+    /// range. The values are one solution among many, the one nearest the
+    /// starting point.
     Underdetermined,
     /// No values fit every constraint: see [`Solution::worst`]. Only possible
     /// with more constraints than unknowns; with fewer, a misfit is a dead end
@@ -105,7 +110,43 @@ pub struct Solution<'a, R> {
     v: Square<R>,
     s: [R; MAX_UNKNOWNS],
     scale: [R; MAX_UNKNOWNS],
-    cut: R,
+    active: [bool; MAX_UNKNOWNS],
+}
+
+/// The result of [`Problem::analyse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Analysis {
+    /// Number of unknowns.
+    pub unknowns: usize,
+    /// Number of constraints: observations and priors.
+    pub constraints: usize,
+    /// Number of independent combinations of unknowns the data determines.
+    pub rank: usize,
+    free: [bool; MAX_UNKNOWNS],
+}
+
+impl Analysis {
+    /// Number of independent combinations the data leaves free: how many
+    /// more facts are needed, at least.
+    pub fn free_count(&self) -> usize {
+        self.unknowns - self.rank
+    }
+
+    /// Whether unknown `i`, by its index in [`Problem::unknowns`], takes part
+    /// in a free combination.
+    pub fn is_free(&self, i: usize) -> bool {
+        self.free[i]
+    }
+}
+
+/// The starting point of a fit.
+struct Start<R> {
+    base: Values<R>,
+    fit: Fit<R>,
+    lo: [R; MAX_UNKNOWNS],
+    hi: [R; MAX_UNKNOWNS],
+    span: [R; MAX_UNKNOWNS],
+    rows: usize,
 }
 
 /// Working state of a fit.
@@ -130,8 +171,10 @@ struct Decomposition<R> {
     us: Matrix<R>,
     v: Square<R>,
     s: [R; MAX_UNKNOWNS],
-    /// Singular values at or below this count as zero.
-    cut: R,
+    /// Directions the data determines. The others are free: their singular
+    /// value is lost in rounding, or so small that some unknown's uncertainty
+    /// along them is wider than its whole valid range.
+    active: [bool; MAX_UNKNOWNS],
     largest: R,
 }
 
@@ -145,51 +188,17 @@ impl<'a, R: Real> Problem<'a, R> {
     /// an observation, and [`Error::NoConvergence`] if the search runs out of
     /// steps.
     pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
-        self.validate()?;
+        let Start {
+            base,
+            mut fit,
+            lo,
+            hi,
+            span,
+            rows,
+        } = self.start()?;
         let c = R::from_f64;
         let zero = R::zero();
         let n = self.unknowns.len();
-        let rows =
-            self.observations.len() + self.unknowns.iter().filter(|u| u.prior.is_some()).count();
-        let base = self.values();
-
-        let (mut lo, mut hi) = ([zero; MAX_UNKNOWNS], [zero; MAX_UNKNOWNS]);
-        let mut fit = Fit {
-            x: [zero; MAX_UNKNOWNS],
-            r: [zero; MAX_ROWS],
-            jac: [[zero; MAX_UNKNOWNS]; MAX_ROWS],
-        };
-        let mut high_arc = None;
-        for (k, u) in self.unknowns.iter().enumerate() {
-            let q = u.quantity;
-            let (a, b) = q.valid_range();
-            lo[k] = u.lower.map_or(c(a), |l| l.max(c(a)));
-            hi[k] = u.upper.map_or(c(b), |h| h.min(c(b)));
-            if lo[k] >= hi[k] {
-                return Err(Error::InvalidInput(q.name()));
-            }
-            let start = u.guess.or(u.prior.map(|p| p.0));
-            fit.x[k] = start.unwrap_or(base[q.index()]).max(lo[k]).min(hi[k]);
-            if start.is_none() && q == Quantity::ElevationRad && self.arc == Arc::High {
-                high_arc = Some(k);
-            }
-        }
-        // The high arc starts from the steepest elevation that still reaches
-        // every observation, which is always beyond the angle of greatest
-        // height there, so the search stays on that side.
-        if let Some(k) = high_arc {
-            let mut trial = [zero; MAX_ROWS];
-            let mut gap = c(0.002);
-            for _ in 0..10 {
-                fit.x[k] = (c(core::f64::consts::FRAC_PI_2) - gap)
-                    .max(lo[k])
-                    .min(hi[k]);
-                if self.residuals_at(&base, &fit.x, &mut trial).is_ok() {
-                    break;
-                }
-                gap = gap * c(2.0);
-            }
-        }
 
         self.linearize(&base, &mut fit)?;
         let mut evaluations = 1;
@@ -201,12 +210,12 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut trial = [zero; MAX_ROWS];
 
         let dec = loop {
-            let dec = decompose(&fit.jac, rows, n, &scale);
+            let dec = decompose(&fit.jac, rows, n, &scale, &span);
             let step = |lambda: R| {
                 let mut delta = [zero; MAX_UNKNOWNS];
                 for j in 0..n {
                     let sj = dec.s[j];
-                    if sj <= dec.cut {
+                    if !dec.active[j] {
                         continue;
                     }
                     let mut p = zero;
@@ -285,7 +294,7 @@ impl<'a, R: Real> Problem<'a, R> {
         // A bound that the unconstrained step would cross is holding the fit.
         let mut free_step = [zero; MAX_UNKNOWNS];
         for j in 0..n {
-            if dec.s[j] > dec.cut {
+            if dec.active[j] {
                 let mut p = zero;
                 for i in 0..rows {
                     p = p + dec.us[i][j] * fit.r[i];
@@ -326,26 +335,15 @@ impl<'a, R: Real> Problem<'a, R> {
             v: dec.v,
             s: dec.s,
             scale,
-            cut: dec.cut,
+            active: dec.active,
         };
         for (k, u) in self.unknowns.iter().enumerate() {
             solution.values[u.quantity.index()] = fit.x[k];
         }
         self.fill(&solution.values, &mut solution.storage)?;
 
-        // What the data leaves free: directions with no singular value.
-        let mut free = [false; MAX_UNKNOWNS];
-        for j in 0..n {
-            if dec.s[j] > dec.cut {
-                solution.rank += 1;
-            } else {
-                for (k, f) in free.iter_mut().enumerate().take(n) {
-                    if dec.v[k][j].abs() > c(0.1) {
-                        *f = true;
-                    }
-                }
-            }
-        }
+        let (rank, free) = freedom(&dec, n);
+        solution.rank = rank;
         let mut any_weak = false;
         for (k, u) in self.unknowns.iter().enumerate() {
             let value = fit.x[k];
@@ -410,6 +408,95 @@ impl<'a, R: Real> Problem<'a, R> {
         Ok(solution)
     }
 
+    /// Checks the problem and sets up the starting point.
+    fn start(&self) -> Result<Start<R>, Error> {
+        self.validate()?;
+        let c = R::from_f64;
+        let zero = R::zero();
+        let rows =
+            self.observations.len() + self.unknowns.iter().filter(|u| u.prior.is_some()).count();
+        let base = self.values();
+
+        let (mut lo, mut hi) = ([zero; MAX_UNKNOWNS], [zero; MAX_UNKNOWNS]);
+        let mut fit = Fit {
+            x: [zero; MAX_UNKNOWNS],
+            r: [zero; MAX_ROWS],
+            jac: [[zero; MAX_UNKNOWNS]; MAX_ROWS],
+        };
+        let mut high_arc = None;
+        for (k, u) in self.unknowns.iter().enumerate() {
+            let q = u.quantity;
+            let (a, b) = q.valid_range();
+            lo[k] = u.lower.map_or(c(a), |l| l.max(c(a)));
+            hi[k] = u.upper.map_or(c(b), |h| h.min(c(b)));
+            if lo[k] >= hi[k] {
+                return Err(Error::InvalidInput(q.name()));
+            }
+            let start = u.guess.or(u.prior.map(|p| p.0));
+            fit.x[k] = start.unwrap_or(base[q.index()]).max(lo[k]).min(hi[k]);
+            if start.is_none() && q == Quantity::ElevationRad && self.arc == Arc::High {
+                high_arc = Some(k);
+            }
+        }
+        // The high arc starts from the steepest elevation that still reaches
+        // every observation, which is always beyond the angle of greatest
+        // height there, so the search stays on that side.
+        if let Some(k) = high_arc {
+            let mut trial = [zero; MAX_ROWS];
+            let mut gap = c(0.002);
+            for _ in 0..10 {
+                fit.x[k] = (c(core::f64::consts::FRAC_PI_2) - gap)
+                    .max(lo[k])
+                    .min(hi[k]);
+                if self.residuals_at(&base, &fit.x, &mut trial).is_ok() {
+                    break;
+                }
+                gap = gap * c(2.0);
+            }
+        }
+
+        let mut span = [zero; MAX_UNKNOWNS];
+        for (k, w) in span.iter_mut().enumerate().take(self.unknowns.len()) {
+            *w = hi[k] - lo[k];
+        }
+        Ok(Start {
+            base,
+            fit,
+            lo,
+            hi,
+            span,
+            rows,
+        })
+    }
+
+    /// Says what the data determines, at the starting point and without
+    /// solving: the rank, and which unknowns are free.
+    ///
+    /// This is a quick check of whether a problem is worth solving. Freedom
+    /// can depend on where the trajectory is, so [`solve`](Self::solve)
+    /// checks again at the solution.
+    pub fn analyse(&self) -> Result<Analysis, Error> {
+        let Start {
+            base,
+            mut fit,
+            span,
+            rows,
+            ..
+        } = self.start()?;
+        self.linearize(&base, &mut fit)?;
+        let n = self.unknowns.len();
+        let mut scale = [R::zero(); MAX_UNKNOWNS];
+        update_scale(&fit.jac, rows, n, &mut scale);
+        let dec = decompose(&fit.jac, rows, n, &scale, &span);
+        let (rank, free) = freedom(&dec, n);
+        Ok(Analysis {
+            unknowns: n,
+            constraints: rows,
+            rank,
+            free,
+        })
+    }
+
     /// Normalised residuals and their derivatives at `fit.x`.
     fn linearize(&self, base: &Values<R>, fit: &mut Fit<R>) -> Result<(), Error> {
         // A few sizes cover everything, keeping the amount of code down.
@@ -417,6 +504,7 @@ impl<'a, R: Real> Problem<'a, R> {
             0 | 1 => self.linearize_n::<1>(base, fit),
             2 => self.linearize_n::<2>(base, fit),
             3 | 4 => self.linearize_n::<4>(base, fit),
+            5..=8 => self.linearize_n::<8>(base, fit),
             _ => self.linearize_n::<MAX_UNKNOWNS>(base, fit),
         }
     }
@@ -472,6 +560,24 @@ impl<'a, R: Real> Problem<'a, R> {
     }
 }
 
+/// The rank, and which unknowns take part in a free direction.
+fn freedom<R: Real>(dec: &Decomposition<R>, n: usize) -> (usize, [bool; MAX_UNKNOWNS]) {
+    let mut rank = 0;
+    let mut free = [false; MAX_UNKNOWNS];
+    for j in 0..n {
+        if dec.active[j] {
+            rank += 1;
+        } else {
+            for (k, f) in free.iter_mut().enumerate().take(n) {
+                if dec.v[k][j].abs() > R::from_f64(PART) {
+                    *f = true;
+                }
+            }
+        }
+    }
+    (rank, free)
+}
+
 /// Values with unknown number `k` made dual variable `k`.
 fn seeded<R: Real, const N: usize>(
     base: &Values<R>,
@@ -512,12 +618,24 @@ fn decompose<R: Real>(
     rows: usize,
     n: usize,
     scale: &[R; MAX_UNKNOWNS],
+    span: &[R; MAX_UNKNOWNS],
 ) -> Decomposition<R> {
     let zero = R::zero();
+    // An unknown that cannot move the data by even 1σ over its whole valid
+    // range cannot be found from it. Leaving it out of the decomposition
+    // keeps it from blurring the directions that can be found.
+    let mut irrelevant = [false; MAX_UNKNOWNS];
+    for k in 0..n {
+        irrelevant[k] = scale[k] * span[k] < R::from_f64(1.0);
+    }
     let mut us = [[zero; MAX_UNKNOWNS]; MAX_ROWS];
     for (dst, src) in us.iter_mut().zip(jac).take(rows) {
         for k in 0..n {
-            dst[k] = src[k] / unit(scale[k]);
+            dst[k] = if irrelevant[k] {
+                zero
+            } else {
+                src[k] / unit(scale[k])
+            };
         }
     }
     let mut v = [[zero; MAX_UNKNOWNS]; MAX_UNKNOWNS];
@@ -527,11 +645,21 @@ fn decompose<R: Real>(
     // Derivatives carry rounding error of about √ε relative; anything smaller
     // than a few times that cannot be told apart from zero.
     let cut = largest * R::from_f64(3.0 * R::EPSILON.sqrt());
+    let mut active = [false; MAX_UNKNOWNS];
+    for (j, a) in active.iter_mut().enumerate().take(n) {
+        // 1σ along direction j moves unknown k by v[k][j] / (s[j] scale[k]).
+        // Only the unknowns that take a real part in it are checked.
+        *a = s[j] > cut
+            && (0..n).all(|k| {
+                let part = v[k][j].abs();
+                part <= R::from_f64(PART) || part / unit(scale[k]) <= s[j] * span[k]
+            });
+    }
     Decomposition {
         us,
         v,
         s,
-        cut,
+        active,
         largest,
     }
 }
@@ -568,7 +696,7 @@ impl<'a, R: Real> Solution<'a, R> {
         let mut sum = R::zero();
         for k in 0..self.problem.unknowns.len() {
             let s = self.s[k];
-            if s > self.cut {
+            if self.active[k] {
                 sum = sum + self.v[i][k] * self.v[j][k] / (s * s);
             }
         }
@@ -620,6 +748,7 @@ impl<'a, R: Real> Solution<'a, R> {
             0 | 1 => self.predict_n::<1>(o),
             2 => self.predict_n::<2>(o),
             3 | 4 => self.predict_n::<4>(o),
+            5..=8 => self.predict_n::<8>(o),
             _ => self.predict_n::<MAX_UNKNOWNS>(o),
         }
     }
@@ -647,7 +776,7 @@ impl<'a, R: Real> Solution<'a, R> {
         for j in 0..n {
             let along = (0..n).fold(zero, |sum, k| sum + scaled[k] * self.v[k][j]);
             let s = self.s[j];
-            if s > self.cut {
+            if self.active[j] {
                 variance = variance + along * along / (s * s);
             } else if along.abs() > size * R::from_f64(0.01) {
                 variance = R::from_f64(f64::INFINITY);

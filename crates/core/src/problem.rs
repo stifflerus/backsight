@@ -7,8 +7,8 @@ use crate::{
     Atmosphere, BallisticCoefficient, BcBand, Drag, Error, Event, Real, Sample, Shot, WindSegment,
 };
 
-/// Most unknowns in one problem.
-pub const MAX_UNKNOWNS: usize = 8;
+/// Most unknowns in one problem: every quantity in the registry.
+pub const MAX_UNKNOWNS: usize = Quantity::COUNT;
 /// Most observations in one problem.
 pub const MAX_OBSERVATIONS: usize = 24;
 /// Most wind segments in a shot that is being solved.

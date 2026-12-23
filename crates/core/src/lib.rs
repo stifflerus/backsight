@@ -99,6 +99,6 @@ pub use problem::{Arc, Measure, Observation, Problem, Quantity, Unknown, Weather
 pub use real::Real;
 pub use shot::{Shot, WindSegment};
 pub use solve::{
-    Constraint, Estimate, INCONSISTENT_SIGMAS, Prediction, Residual, Solution, Status,
+    Analysis, Constraint, Estimate, INCONSISTENT_SIGMAS, Prediction, Residual, Solution, Status,
 };
 pub use vec3::Vec3;
