@@ -187,6 +187,8 @@ fn table(args: TableArgs) -> Result<String, String> {
             Some(args.step.as_deref().unwrap_or(&format!("100{unit}"))),
         )?,
     };
+    // Refuse a table too long to print before the work of solving.
+    report::table_rows(system, range)?;
     commands::solved(&args.inputs, &commands::Plan::default(), |run| {
         let columns = if args.show.is_empty() {
             report::default_columns(system, run.built.mass_kg.is_some())
