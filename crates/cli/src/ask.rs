@@ -117,10 +117,11 @@ impl Ask {
     pub fn parse(text: &str, system: System) -> Result<Ask, String> {
         let usage = || {
             format!(
-                "--ask \"{text}\": write a question as MEASURE [UNIT] at WHERE, like \
-                 \"distance yd at far zero\"; MEASURE [UNIT] where CONDITION, like \
-                 \"distance yd where energy=1000ft-lb\"; or KEY [UNIT] where CONDITION at \
-                 WHERE, like \"wind.from_right mph where right=2in at 1000yd\""
+                "--ask \"{text}\": write a question as one of\n  \
+                 MEASURE [UNIT] at WHERE, like \"distance yd at far zero\"\n  \
+                 MEASURE [UNIT] where CONDITION, like \"distance yd where energy=1000ft-lb\"\n  \
+                 KEY [UNIT] where CONDITION at WHERE,\n    \
+                 like \"wind.from_right mph where right=2in at 1000yd\""
             )
         };
         let fail = |e: String| format!("--ask \"{text}\": {e}");

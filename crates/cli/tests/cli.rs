@@ -35,6 +35,25 @@ fn run(d: &PathBuf, args: &[&str]) -> Run {
     }
 }
 
+/// The names in the table of unknowns that `check` prints, in order.
+fn unknowns(out: &str) -> Vec<&str> {
+    out.lines()
+        .skip_while(|l| !l.starts_with("Unknown"))
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| l.trim().split("  ").next().unwrap())
+        .collect()
+}
+
+/// Whether the table of unknowns says `fix` for `name`.
+fn fixes(out: &str, name: &str, fix: &str) -> bool {
+    out.lines().any(|l| {
+        l.strip_prefix("  ")
+            .and_then(|l| l.strip_prefix(name))
+            .is_some_and(|rest| rest.starts_with("  ") && rest.trim() == fix)
+    })
+}
+
 const RIFLE: &str = "[rifle]\nsight_height = \"1.9 in\"\nzero = \"100 yd\"\n";
 const LOAD: &str =
     "[load]\ndrag = \"G7\"\nbc = \"0.315\"\nmass = \"140 gr\"\nvelocity = \"2710 fps\"\n";
@@ -184,7 +203,13 @@ fn check_counts_what_is_free() {
     );
     assert!(
         r.out
-            .contains("Free         1 (one combination, involving muzzle velocity, BC"),
+            .contains("Free         1 (one combination): every command")
+            && fixes(
+                &r.out,
+                "muzzle velocity",
+                "give load.velocity, or observe a velocity"
+            )
+            && fixes(&r.out, "BC", "give load.bc, or observe at more distances"),
         "{}",
         r.out
     );
@@ -273,8 +298,9 @@ fn set_replaces_and_free_removes() {
         &[&["check"][..], &base, &["--free", "load.bc"]].concat(),
     );
     assert!(r.out.contains("freed       load.bc"), "{}", r.out);
-    assert!(
-        r.out.contains("Unknown      BC, elevation, azimuth"),
+    assert_eq!(
+        unknowns(&r.out),
+        ["BC", "elevation", "azimuth"],
         "{}",
         r.out
     );
@@ -613,7 +639,9 @@ fn drop_removes_constraints() {
         r.out
     );
     assert!(
-        r.out.contains("Free         1 (involving elevation)"),
+        r.out.contains("Free         1: every command")
+            && fixes(&r.out, "elevation", "give rifle.zero, or observe drops")
+            && fixes(&r.out, "azimuth", "found from the data"),
         "{}",
         r.out
     );
@@ -658,9 +686,9 @@ fn check_reports_a_missing_drag_model() {
     let r = run(&d, &["check", "rifle.toml", "@std"]);
     assert!(r.ok, "{}", r.err);
     assert!(r.out.contains("Missing      load.drag"), "{}", r.out);
-    assert!(
-        r.out
-            .contains("Unknown      muzzle velocity, BC, elevation, azimuth"),
+    assert_eq!(
+        unknowns(&r.out),
+        ["muzzle velocity", "BC", "elevation", "azimuth"],
         "{}",
         r.out
     );
@@ -694,7 +722,7 @@ fn std_is_suggested_when_all_three_are_missing() {
     let d = dir("suggest", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
     let r = run(&d, &["mpbr", "rifle.toml", "load.toml", "--vital", "8 in"]);
     assert!(
-        !r.ok && r.err.contains("all three at once: @std"),
+        !r.ok && r.err.contains("Tip          @std gives a level shot"),
         "{}",
         r.err
     );

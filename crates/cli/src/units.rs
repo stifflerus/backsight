@@ -251,7 +251,7 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
             dim.example()
         )),
         None => Err(format!(
-            "\"{whole}\": unknown unit \"{unit_text}\" (for {}, try {})",
+            "\"{whole}\": unknown unit \"{unit_text}\"\n  for {}, try {}",
             dim.a_name(),
             dim.example()
         )),
@@ -270,7 +270,7 @@ pub fn check_unit(unit_text: &str, dim: Dim) -> Result<(), String> {
             dim.example()
         )),
         None => Err(format!(
-            "unknown unit \"{unit_text}\" (for {}, try {})",
+            "unknown unit \"{unit_text}\"\n  for {}, try {}",
             dim.a_name(),
             dim.example()
         )),
@@ -361,7 +361,7 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
         }
     }
     let v = parse(text, Dim::Angle)
-        .map_err(|e| format!("{e}; or give a clock direction, like \"3 o'clock\""))?;
+        .map_err(|e| format!("{e}\n  or give a clock direction, like \"3 o'clock\""))?;
     if v.sigma.is_some() {
         return Err(format!(
             "\"{text}\": a wind direction cannot have an uncertainty"
@@ -427,7 +427,7 @@ pub fn shown(text: &str) -> String {
 pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), String> {
     if range.contains("step") {
         return Err(format!(
-            "--range \"{range}\": give the step on its own, like --range 100yd..1000yd --step 100yd"
+            "--range \"{range}\": give the step on its own\n  for example --range 100yd..1000yd --step 100yd"
         ));
     }
     let malformed = || format!("--range \"{range}\": write a range like 100yd..1000yd");

@@ -372,7 +372,11 @@ fn estimate_columns_line_up_whatever_the_unit() {
     let rows: Vec<&str> = r
         .out
         .lines()
-        .filter(|l| l.contains('±') && !l.trim_start().starts_with('±') && !l.contains("against"))
+        .filter(|l| {
+            l.contains('±')
+                && !l.trim_start().starts_with('±')
+                && !l.trim_start().starts_with("fitted")
+        })
         .collect();
     assert!(
         rows.len() >= 3 && rows.iter().any(|l| l.contains("lb/in²")),
@@ -486,7 +490,8 @@ fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
         "velocity 2600fps at 100yd",
     ];
     let r = std_run("freed-fit", "fit velocity", &fit).ok();
-    r.line("fitted", "against \"2700fps\" given (--set)");
+    r.line("fitted", "muzzle velocity")
+        .line("given", "\"2700fps\" (--set)");
     // --explain still prints a solve command that solve accepts.
     let mut explain = fit.to_vec();
     explain.push("--explain");
@@ -649,7 +654,7 @@ fn a_far_off_observation_fits_but_is_far_from_the_value_given() {
     )
     .ok();
     let line = r.out.lines().find(|l| l.contains("σ apart")).unwrap();
-    let apart = line.split(": ").last().unwrap();
+    let apart = line.split(", ").last().unwrap();
     let sigmas: f64 = apart
         .trim_end_matches("σ apart")
         .parse()
@@ -670,7 +675,8 @@ fn conflicting_observations_are_reported_as_inconsistent() {
         ],
     )
     .ok()
-    .line("Inconsistent", "misses by");
+    .line("Inconsistent", "5 constraints, 4 unknowns")
+    .line("elevation at 600 yd", "misses by");
 }
 
 #[test]
@@ -727,11 +733,9 @@ fn an_empty_file_is_fine_to_check() {
     let d = dir("empty", &[("empty.toml", b"")]);
     run_in(&d, &["check", "empty.toml", "@std"])
         .ok()
-        .line(
-            "Free",
-            "5 (involving muzzle velocity, BC, elevation, azimuth, sight height)",
-        )
-        .line("give", "rifle.sight_height");
+        .line("Free", "5: every command but check needs 0")
+        .line("muzzle velocity", "give load.velocity")
+        .line("sight height", "give rifle.sight_height");
 }
 
 #[test]
@@ -814,7 +818,8 @@ fn toml_forms_that_are_accepted() {
 #[test]
 fn unknown_presets_list_the_known_ones() {
     let d = dir("presets", &[]);
-    run_in(&d, &["check", "@"]).fails_with("there are @level, @calm, @icao, @metro, @stp, @std");
+    run_in(&d, &["check", "@"])
+        .fails_with("the presets are @level, @calm, @icao, @metro, @stp, @std");
     run_in(&d, &["check", "@nope"]).fails_with("unknown preset @nope");
 }
 
@@ -946,7 +951,7 @@ fn unknown_keys_list_every_key() {
         };
         std_run("keys", "check", &[flag, value])
             .fails_with("unknown key load.colour")
-            .fails_with("settings.max_time");
+            .fails_with("settings: step, max_time");
     }
 }
 
@@ -1033,5 +1038,94 @@ fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
 fn giving_elevation_as_well_as_a_zero_can_be_inconsistent() {
     std_run("elev-zero", "solve", &["--set", "rifle.elevation=2mil"])
         .ok()
-        .line("Inconsistent", "zero (height) at 100 yd");
+        .line("Inconsistent", "3 constraints, 2 unknowns")
+        .line("zero (height) at 100 yd", "misses by");
+}
+
+/// Prose is laid out a fact to a line, so the commands below, on the sample
+/// files, fit an 80-column terminal without relying on its wrapping.
+#[test]
+fn prose_fits_in_eighty_columns() {
+    let d = dir("width", &[]);
+    let cases: &[&[&str]] = &[
+        &["check", "tikka.toml"],
+        &["check", "tikka.toml", "eldm-140.toml"],
+        &["check", "eldm-140.toml"],
+        &["presets"],
+        &["--help"],
+        &["solve", "--help"],
+        &["table", "--help"],
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--set",
+            "rifle.elevation=2mil",
+        ],
+        &[
+            "fit",
+            "velocity",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--observe",
+            "velocity 2600fps at 100yd",
+        ],
+        &[
+            "zero",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--move",
+            "200yd",
+        ],
+        &["events", "tikka.toml", "eldm-140.toml", "@std"],
+        &[
+            "mpbr",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--vital",
+            "0.01in",
+        ],
+        &["dope", "tikka.toml", "eldm-140.toml", "--at", "300yd"],
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--ask",
+            "nowhere",
+        ],
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--ask",
+            "distance at the moon",
+        ],
+        &["check", "tikka.toml", "--set", "load.colour=red"],
+        &["check", "tikka.toml", "--set", "wind.from=3furlong"],
+        &["check", "tikka.toml", "@nowhere"],
+        &[
+            "table",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@std",
+            "--show",
+            "drop",
+        ],
+    ];
+    for args in cases {
+        let r = run_in(&d, args);
+        for line in r.out.lines().chain(r.err.lines()) {
+            assert!(
+                line.chars().count() <= 80,
+                "{args:?} prints a line of {}:\n{line}",
+                line.chars().count()
+            );
+        }
+    }
 }

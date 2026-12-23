@@ -26,9 +26,9 @@ use std::process::ExitCode;
     name = "backsight",
     version,
     about = "Small arms exterior ballistics from what you know",
-    after_help = "Files are TOML. Names starting with @ are built-in presets; see `backsight presets`.\n\
-                  Anything not given is unknown. `check` says what is free; the other commands need nothing free.\n\
-                  dope, zero, mpbr, events and fit are recipes on `solve`: add --explain to see the solve command."
+    after_help = "Files are TOML. Names starting with @ are presets: see `backsight presets`.\n\
+                  Anything not given is unknown. Only `check` runs with unknowns left free.\n\
+                  dope, zero, mpbr, events and fit are recipes on `solve`; --explain shows how."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,19 +37,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show what is given, what is unknown, and how many unknowns the data leaves free
+    /// Show what is given and unknown, and how many unknowns are free
     Check(Inputs),
-    /// Find the unknowns, with their uncertainties, and answer questions about the trajectory
+    /// Find the unknowns and their uncertainties, and answer --ask questions
     Solve(SolveArgs),
     /// Print a range table
     Table(TableArgs),
     /// What to dial at one or more distances
     Dope(DopeArgs),
-    /// Where the trajectory crosses the line of sight, and what moving the zero does
+    /// Where the bullet crosses the line of sight, and what a new zero does
     Zero(ZeroArgs),
-    /// Maximum point-blank range for a vital zone, and the zero that gives it
+    /// Maximum point-blank range for a vital zone, and the zero for it
     Mpbr(MpbrArgs),
-    /// Zero crossings, the highest point, and where the bullet goes transonic and subsonic
+    /// Zero crossings, highest point, and where it turns transonic, subsonic
     Events(Recipe),
     /// Fit the BC or the muzzle velocity to observations
     Fit(FitArgs),
@@ -59,7 +59,7 @@ enum Command {
 
 #[derive(Args, Clone)]
 pub struct Inputs {
-    /// Problem files and @presets, merged; a fact may be given only once
+    /// Problem files and @presets, merged; give each fact once
     #[arg(required = true, value_name = "FILE|@PRESET")]
     pub files: Vec<String>,
     /// Give or replace a fact, e.g. --set load.bc=0.30lb/in2
@@ -68,17 +68,16 @@ pub struct Inputs {
     /// Make a given fact unknown, e.g. --free load.bc (or --free wind)
     #[arg(long = "free", value_name = "KEY")]
     pub free: Vec<String>,
-    /// Remove a fact or constraint the files give, e.g. --drop rifle.zero.height
+    /// Remove a fact or constraint, e.g. --drop rifle.zero.height
     #[arg(long = "drop", value_name = "KEY")]
     pub drop: Vec<String>,
     /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
     #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
     pub observe: Vec<String>,
-    /// Units for results
-    #[arg(long, value_enum, default_value_t = System::Imperial)]
+    /// Units for results: imperial or metric
+    #[arg(long, value_enum, default_value_t = System::Imperial, hide_possible_values = true)]
     pub units: System,
-    /// Exit with status 3, after the output, if the result fails its own check:
-    /// an inconsistent or weakly determined fit, or for `check`, unknowns left free
+    /// Exit 3 if a fit is inconsistent or weak, or check finds free unknowns
     #[arg(long)]
     pub strict: bool,
 }
@@ -97,8 +96,7 @@ pub struct Recipe {
 struct SolveArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// A question, e.g. --ask "distance yd at far zero", --ask "distance yd where energy=1000ft-lb",
-    /// --ask "wind.from_right mph where right=2in at 1000yd"; repeat for more
+    /// A question, e.g. --ask "distance yd at far zero"; repeat for more
     #[arg(long = "ask", value_name = "QUESTION")]
     ask: Vec<String>,
 }
@@ -107,13 +105,13 @@ struct SolveArgs {
 struct TableArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// Distances, e.g. --range 100yd..1000yd [default: 100 to 1000, in yd or m]
+    /// Distances, e.g. 100yd..1000yd [default: 100 to 1000, in yd or m]
     #[arg(long, value_name = "START..END", allow_hyphen_values = true)]
     range: Option<String>,
-    /// Distance between rows, e.g. --step 50yd [default: 100 yd or m, or a tenth of --range]
+    /// Row spacing, e.g. 50yd [default: 100 yd or m, or a tenth of --range]
     #[arg(long, value_name = "DISTANCE")]
     step: Option<String>,
-    /// A column, with an optional unit, e.g. --show "elevation moa"; repeat for more
+    /// A column and optional unit, e.g. --show "elevation moa"; repeatable
     #[arg(long = "show", value_name = "COLUMN [UNIT]")]
     show: Vec<String>,
     /// Write CSV, with an uncertainty column after each value
@@ -134,7 +132,7 @@ struct DopeArgs {
 struct ZeroArgs {
     #[command(flatten)]
     recipe: Recipe,
-    /// Also show the effect of moving the zero to this distance, e.g. --move 200yd
+    /// Also show the effect of moving the zero here, e.g. --move 200yd
     #[arg(long = "move", value_name = "DISTANCE")]
     to: Option<String>,
 }
