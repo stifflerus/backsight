@@ -442,6 +442,47 @@ fn moving_the_zero_to_where_it_is_dials_nothing() {
 }
 
 #[test]
+fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
+    // Each command frees this key itself, so the user's --set of it is a
+    // value to free, as it would be from a file.
+    let r = std_run(
+        "freed-mpbr",
+        "mpbr",
+        &["--set", "rifle.elevation=1mil", "--vital", "8in"],
+    )
+    .ok();
+    r.line("freed", "rifle.elevation = \"1mil\" (--set)")
+        .line("MPBR", "yd");
+    let r = std_run(
+        "freed-zero",
+        "zero",
+        &["--set", "rifle.elevation=2mil", "--move", "200yd"],
+    )
+    .ok();
+    r.line("Moved to 200 yd", "dial");
+    let fit = [
+        "--set",
+        "load.velocity=2700fps",
+        "--observe",
+        "velocity 2600fps at 100yd",
+    ];
+    let r = std_run("freed-fit", "fit velocity", &fit).ok();
+    r.line("fitted", "against \"2700fps\" given (--set)");
+    // --explain still prints a solve command that solve accepts.
+    let mut explain = fit.to_vec();
+    explain.push("--explain");
+    let r = std_run("freed-fit", "fit velocity", &explain).ok();
+    assert!(!r.out.contains("--set"), "{}", r.out);
+    // A --free the user typed still clashes with their --set.
+    std_run(
+        "freed-own",
+        "fit velocity",
+        &[&fit[..], &["--free", "load.velocity"]].concat(),
+    )
+    .fails_with("both --set and --free");
+}
+
+#[test]
 fn the_vital_zone_must_be_a_positive_height() {
     for vital in ["0in", "-8in", "8in+-1"] {
         std_run("vital", "mpbr", &[&format!("--vital={vital}")]).fails_with("above zero");
