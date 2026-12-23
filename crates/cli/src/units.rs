@@ -17,6 +17,8 @@ pub enum Dim {
     Fraction,
     Time,
     Energy,
+    /// A plain number with no unit, such as a Mach number.
+    Number,
 }
 
 impl Dim {
@@ -32,6 +34,7 @@ impl Dim {
             Dim::Fraction => "fraction",
             Dim::Time => "time",
             Dim::Energy => "energy",
+            Dim::Number => "number",
         }
     }
 
@@ -59,6 +62,7 @@ impl Dim {
             Dim::Fraction => "50%",
             Dim::Time => "30s",
             Dim::Energy => "1500ft-lb",
+            Dim::Number => "1.2",
         }
     }
 
@@ -75,6 +79,7 @@ impl Dim {
             Dim::Fraction => "%",
             Dim::Time => "s, ms",
             Dim::Energy => "ft-lb, J",
+            Dim::Number => "no unit",
         }
     }
 }
@@ -161,6 +166,10 @@ fn find(name: &str) -> Option<&'static Unit> {
 
 /// Converts an SI value to a named unit, for display.
 pub fn to_unit(si: f64, name: &str) -> f64 {
+    // A plain number, such as a Mach number, has no unit.
+    if name.is_empty() {
+        return si;
+    }
     let u = find(name).unwrap_or_else(|| panic!("unknown display unit {name}"));
     (si - u.offset) / u.scale
 }
@@ -214,7 +223,7 @@ pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
 fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Unit>, String> {
     if unit_text.is_empty() {
         return match dim {
-            Dim::Bc => Ok(None),
+            Dim::Bc | Dim::Number => Ok(None),
             // A bare 1 could be 1 % or all of it: never guess.
             // A bare humidity is a fraction, 0.78 for 78%. A bare number
             // above 1 is surely a percentage missing its sign: say so.
@@ -242,7 +251,7 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
             dim.example()
         )),
         None => Err(format!(
-            "\"{whole}\": unknown unit \"{unit_text}\" (for {}, try {})",
+            "\"{whole}\": unknown unit \"{unit_text}\"\n  for {}, try {}",
             dim.a_name(),
             dim.example()
         )),
@@ -261,7 +270,7 @@ pub fn check_unit(unit_text: &str, dim: Dim) -> Result<(), String> {
             dim.example()
         )),
         None => Err(format!(
-            "unknown unit \"{unit_text}\" (for {}, try {})",
+            "unknown unit \"{unit_text}\"\n  for {}, try {}",
             dim.a_name(),
             dim.example()
         )),
@@ -352,7 +361,7 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
         }
     }
     let v = parse(text, Dim::Angle)
-        .map_err(|e| format!("{e}; or give a clock direction, like \"3 o'clock\""))?;
+        .map_err(|e| format!("{e}\n  or give a clock direction, like \"3 o'clock\""))?;
     if v.sigma.is_some() {
         return Err(format!(
             "\"{text}\": a wind direction cannot have an uncertainty"
@@ -418,7 +427,7 @@ pub fn shown(text: &str) -> String {
 pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), String> {
     if range.contains("step") {
         return Err(format!(
-            "--range \"{range}\": give the step on its own, like --range 100yd..1000yd --step 100yd"
+            "--range \"{range}\": give the step on its own\n  for example --range 100yd..1000yd --step 100yd"
         ));
     }
     let malformed = || format!("--range \"{range}\": write a range like 100yd..1000yd");

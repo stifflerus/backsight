@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{Error, Real, Shot, Vec3};
+use crate::{Error, Measure, Real, Shot, Vec3};
 
 /// The projectile at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +42,17 @@ impl<R: Real> Sample<R> {
     }
 }
 
+/// Which way a measure passes through a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// Increasing through the value.
+    Rising,
+    /// Decreasing through the value.
+    Falling,
+    /// Either way: whichever comes next.
+    Either,
+}
+
 /// A point on the trajectory to look for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event<R> {
@@ -53,17 +64,65 @@ pub enum Event<R> {
     MaxOrdinate,
     /// The highest point above the ground (the same, for a level shot).
     Apex,
+    /// Where a measure passes through a value, in the measure's SI unit.
+    ///
+    /// The muzzle itself never counts, even if the measure starts at the
+    /// value: a crossing is a change of side. A [`Flight`] cannot work out an
+    /// energy, which needs a mass; a [`Problem`](crate::Problem) turns an
+    /// energy into the equivalent speed. The near and far zero, rising and
+    /// falling to a height, and slowing through a Mach number are all
+    /// crossings: see the constructors.
+    Crossing(Measure, R, Direction),
+}
+
+impl<R: Real> Event<R> {
     /// Rising through the line of sight: the near zero.
-    RisingThroughSight,
+    pub fn near_zero() -> Self {
+        Event::Crossing(Measure::HeightM, R::zero(), Direction::Rising)
+    }
     /// Falling through the line of sight: the far zero.
-    FallingThroughSight,
+    pub fn far_zero() -> Self {
+        Event::Crossing(Measure::HeightM, R::zero(), Direction::Falling)
+    }
     /// Slowing through a Mach number. Around 1.2 is the start of transonic flight.
-    MachBelow(R),
-    /// Falling to a height relative to the sight, measured vertically, in metres.
-    FallingToHeight(R),
-    /// Rising to a height relative to the sight, measured vertically, in
-    /// metres. Only a height above the muzzle's can be risen to.
-    RisingToHeight(R),
+    pub fn mach_below(mach: R) -> Self {
+        Event::Crossing(Measure::Mach, mach, Direction::Falling)
+    }
+    /// Rising to a height above the line of sight, in metres. Only a height
+    /// above the muzzle's can be risen to.
+    pub fn rising_to(height_m: R) -> Self {
+        Event::Crossing(Measure::HeightM, height_m, Direction::Rising)
+    }
+    /// Falling to a height above the line of sight, in metres.
+    pub fn falling_to(height_m: R) -> Self {
+        Event::Crossing(Measure::HeightM, height_m, Direction::Falling)
+    }
+}
+
+/// A crossing found by [`Flight::next_crossing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossed<R> {
+    /// The projectile at the crossing.
+    pub sample: Sample<R>,
+    /// Which way the measure was going: [`Direction::Rising`] or
+    /// [`Direction::Falling`].
+    pub direction: Direction,
+}
+
+/// The lowest and highest value of a measure over a whole flight, from
+/// [`Flight::extent`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent<R> {
+    /// Lowest value, at the end of a calculation step.
+    pub min: R,
+    /// Highest value, at the end of a calculation step.
+    pub max: R,
+    /// Value at the muzzle, or for an angle to dial, at the end of the first step.
+    pub first: R,
+    /// Value at the end of the flight.
+    pub last: R,
+    /// Flight time at the end: [`Shot::max_time_s`].
+    pub end_time_s: R,
 }
 
 #[derive(Clone, Copy)]
@@ -131,13 +190,62 @@ impl<'a, R: Real> Flight<'a, R> {
     ///
     /// If this fails with [`Error::NotReached`], the flight has been used up.
     pub fn advance_to(&mut self, event: Event<R>) -> Result<Sample<R>, Error> {
+        match event {
+            Event::Crossing(measure, value, direction) => self
+                .cross(measure, value, direction)
+                .map(|crossed| crossed.sample),
+            _ => self.find(event),
+        }
+    }
+
+    /// Carries on to the next place where `measure` passes through `value`,
+    /// either way, and says which way it went. Call it again to find the
+    /// next one; [`Error::NotReached`] means there are no more before
+    /// [`Shot::max_time_s`].
+    pub fn next_crossing(&mut self, measure: Measure, value: R) -> Result<Crossed<R>, Error> {
+        self.cross(measure, value, Direction::Either)
+    }
+
+    fn cross(
+        &mut self,
+        measure: Measure,
+        value: R,
+        direction: Direction,
+    ) -> Result<Crossed<R>, Error> {
+        let zero = R::zero();
+        if !value.is_finite() {
+            return Err(Error::InvalidInput("event"));
+        }
+        if measure == Measure::EnergyJ {
+            return Err(Error::InvalidInput("mass_kg"));
+        }
+        // Either way means away from the side the measure is on now. Exactly
+        // on the value, it means away from the side it is heading to.
+        let direction = match direction {
+            Direction::Either => {
+                let now = self.interpolate(self.progress);
+                let gap = self.level(measure, &now) - value;
+                let side = if gap == zero {
+                    self.level_rate(measure, &now)
+                } else {
+                    gap
+                };
+                if side > zero {
+                    Direction::Falling
+                } else {
+                    Direction::Rising
+                }
+            }
+            d => d,
+        };
+        let sample = self.find(Event::Crossing(measure, value, direction))?;
+        Ok(Crossed { sample, direction })
+    }
+
+    fn find(&mut self, event: Event<R>) -> Result<Sample<R>, Error> {
         let one = R::from_f64(1.0);
         let zero = R::zero();
-        if let Event::Distance(x)
-        | Event::Time(x)
-        | Event::MachBelow(x)
-        | Event::FallingToHeight(x)
-        | Event::RisingToHeight(x) = event
+        if let Event::Distance(x) | Event::Time(x) | Event::Crossing(_, x, _) = event
             && !x.is_finite()
         {
             return Err(Error::InvalidInput("event"));
@@ -181,17 +289,93 @@ impl<'a, R: Real> Flight<'a, R> {
         }
     }
 
+    /// The lowest and highest values of a measure from here to the end of
+    /// the flight, at the end of each calculation step. This uses the flight up.
+    pub fn extent(&mut self, measure: Measure) -> Result<Extent<R>, Error> {
+        if measure == Measure::EnergyJ {
+            return Err(Error::InvalidInput("mass_kg"));
+        }
+        let angle = matches!(
+            measure,
+            Measure::ElevationCorrectionRad | Measure::WindageCorrectionRad
+        );
+        let mut state = self.interpolate(self.progress);
+        let mut seen: Option<Extent<R>> = None;
+        loop {
+            // An angle to dial is not defined at the muzzle.
+            if !angle || state.position.x > R::zero() {
+                let v = self.level(measure, &state);
+                seen = Some(match seen {
+                    None => Extent {
+                        min: v,
+                        max: v,
+                        first: v,
+                        last: v,
+                        end_time_s: state.time,
+                    },
+                    Some(e) => Extent {
+                        min: e.min.min(v),
+                        max: e.max.max(v),
+                        last: v,
+                        end_time_s: state.time,
+                        ..e
+                    },
+                });
+            }
+            if self.end.time >= self.shot.max_time_s {
+                self.progress = R::from_f64(1.0);
+                return seen.ok_or(Error::NotReached);
+            }
+            self.step();
+            state = self.end;
+        }
+    }
+
+    /// The value of a measure in a state. Energy is never asked for.
+    fn level(&self, measure: Measure, s: &State<R>) -> R {
+        let p = s.position;
+        match measure {
+            Measure::HeightM => p.y,
+            Measure::WindageM => p.z,
+            Measure::ElevationCorrectionRad => -p.y.atan2(p.x),
+            Measure::WindageCorrectionRad => -p.z.atan2(p.x),
+            Measure::DistanceM => p.x,
+            Measure::SpeedMps | Measure::EnergyJ => s.velocity.norm(),
+            Measure::TimeS => s.time,
+            Measure::Mach => self.acceleration(p, s.velocity).1,
+        }
+    }
+
+    /// How fast a measure changes with time.
+    fn level_rate(&self, measure: Measure, s: &State<R>) -> R {
+        let (p, v, a) = (s.position, s.velocity, s.acceleration);
+        // d/dt of -atan2(q, x).
+        let turn = |q: R, dq: R| -(p.x * dq - q * v.x) / (p.x * p.x + q * q);
+        match measure {
+            Measure::HeightM => v.y,
+            Measure::WindageM => v.z,
+            Measure::ElevationCorrectionRad => turn(p.y, v.y),
+            Measure::WindageCorrectionRad => turn(p.z, v.z),
+            Measure::DistanceM => v.x,
+            Measure::SpeedMps | Measure::EnergyJ => (v.x * a.x + v.y * a.y + v.z * a.z) / v.norm(),
+            Measure::TimeS => R::from_f64(1.0),
+            // Ignores the slow change in the speed of sound with height.
+            Measure::Mach => {
+                let w = v - self.wind;
+                let sound = self.shot.atmosphere.at_height(self.vertical(p)).1;
+                (w.x * a.x + w.y * a.y + w.z * a.z) / (w.norm() * sound)
+            }
+        }
+    }
+
     fn gap(&self, event: Event<R>, s: &State<R>) -> R {
         match event {
             Event::Distance(x) => s.position.x - x,
             Event::Time(t) => s.time - t,
             Event::MaxOrdinate => -s.velocity.y,
             Event::Apex => -self.vertical(s.velocity),
-            Event::RisingThroughSight => s.position.y,
-            Event::FallingThroughSight => -s.position.y,
-            Event::MachBelow(m) => m - self.acceleration(s.position, s.velocity).1,
-            Event::FallingToHeight(h) => h - self.vertical(s.position),
-            Event::RisingToHeight(h) => self.vertical(s.position) - h,
+            Event::Crossing(m, v, Direction::Falling) => v - self.level(m, s),
+            Event::Crossing(m, v, _) => self.level(m, s) - v,
         }
     }
 
@@ -203,16 +387,8 @@ impl<'a, R: Real> Flight<'a, R> {
             Event::Time(_) => R::from_f64(1.0),
             Event::MaxOrdinate => -a.y,
             Event::Apex => -self.vertical(a),
-            Event::RisingThroughSight => v.y,
-            Event::FallingThroughSight => -v.y,
-            // Ignores the slow change in the speed of sound with height.
-            Event::MachBelow(_) => {
-                let w = v - self.wind;
-                let sound = self.shot.atmosphere.at_height(self.vertical(s.position)).1;
-                -(w.x * a.x + w.y * a.y + w.z * a.z) / (w.norm() * sound)
-            }
-            Event::FallingToHeight(_) => -self.vertical(v),
-            Event::RisingToHeight(_) => self.vertical(v),
+            Event::Crossing(m, _, Direction::Falling) => -self.level_rate(m, s),
+            Event::Crossing(m, _, _) => self.level_rate(m, s),
         }
     }
 

@@ -5,6 +5,7 @@
 //! given with `--set` replaces what the files say; `--free` removes one, so
 //! that it becomes an unknown. Observations are lists, and files add to them.
 use crate::units::{self, Dim, Value};
+use backsight_core::Direction;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -148,7 +149,7 @@ impl Key {
     }
 
     /// Whether the solver can find it: only those can be `--free`.
-    fn solvable(self) -> bool {
+    pub fn solvable(self) -> bool {
         !matches!(
             self,
             Key::Zero | Key::Drag | Key::Mass | Key::Altitude | Key::Step | Key::MaxTime
@@ -204,6 +205,7 @@ pub enum Observed {
     Time,
     Energy,
     Distance,
+    Mach,
 }
 
 impl Observed {
@@ -217,6 +219,7 @@ impl Observed {
             Observed::Time => "time",
             Observed::Energy => "energy",
             Observed::Distance => "distance",
+            Observed::Mach => "mach",
         }
     }
 
@@ -234,11 +237,12 @@ impl Observed {
             Observed::Time => Dim::Time,
             Observed::Energy => Dim::Energy,
             Observed::Distance => Dim::Length,
+            Observed::Mach => Dim::Number,
         }
     }
 }
 
-pub const OBSERVED: [Observed; 8] = [
+pub const OBSERVED: [Observed; 9] = [
     Observed::Elevation,
     Observed::Windage,
     Observed::Height,
@@ -247,7 +251,72 @@ pub const OBSERVED: [Observed; 8] = [
     Observed::Time,
     Observed::Energy,
     Observed::Distance,
+    Observed::Mach,
 ];
+
+/// Where a measure passes through a value: `energy 1000 ft-lb`,
+/// `height=1in falling`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Condition {
+    pub observed: Observed,
+    /// The value, in SI.
+    pub value: f64,
+    /// The unit it was written in, or "" for a plain number.
+    pub unit: &'static str,
+    /// Rising, falling, or either way.
+    pub direction: Direction,
+}
+
+impl Condition {
+    /// Reads `MEASURE[ ][=][ ]VALUE [rising|falling]`. None if it does not
+    /// start with the name of a measure.
+    pub fn parse(text: &str) -> Option<Result<Condition, String>> {
+        let t = text.trim();
+        let name_end = t
+            .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
+            .unwrap_or(t.len());
+        let observed = Observed::from_name(&t[..name_end].to_lowercase())?;
+        Some(Self::parse_rest(observed, &t[name_end..], text))
+    }
+
+    fn parse_rest(observed: Observed, rest: &str, text: &str) -> Result<Condition, String> {
+        let mut rest = rest.trim();
+        rest = rest.strip_prefix('=').unwrap_or(rest).trim();
+        let mut direction = Direction::Either;
+        let lower = rest.to_lowercase();
+        for (word, d) in [
+            (" rising", Direction::Rising),
+            (" falling", Direction::Falling),
+        ] {
+            if lower.ends_with(word) {
+                rest = rest[..rest.len() - word.len()].trim();
+                direction = d;
+            }
+        }
+        if rest.is_empty() {
+            return Err(format!(
+                "\"{}\": give the value {} passes through, like \"energy 1000ft-lb\"",
+                text.trim(),
+                observed.name()
+            ));
+        }
+        let v =
+            units::parse(rest, observed.dim()).map_err(|e| format!("\"{}\": {e}", text.trim()))?;
+        if v.sigma.is_some() {
+            return Err(format!(
+                "\"{}\": a value to pass through cannot be uncertain",
+                text.trim()
+            ));
+        }
+        let unit = units::unit_of(rest).unwrap_or("");
+        Ok(Condition {
+            observed,
+            value: v.si,
+            unit,
+            direction,
+        })
+    }
+}
 
 /// Where along the trajectory an observation was made, or a question asked.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,11 +341,15 @@ pub enum At {
     /// Falling to a height relative to the sight, in metres, and the unit it
     /// was written in.
     FallingTo(f64, &'static str),
+    /// Where a measure passes through a value.
+    Crossing(Condition),
 }
 
 /// What `at` accepts besides a distance or a time.
-pub const AT_NAMES: &str = "a distance, a time, highest, apex, near zero, far zero, \
-                            transonic, subsonic, mach 1.5, rising to -4in, falling to -4in";
+pub const AT_NAMES: &str = "a distance or a time, like 600yd or 0.5s\n  \
+                            an event: highest, apex, near zero, far zero, transonic, subsonic\n  \
+                            or a condition: mach 1.5, rising to -4in, falling to -4in\n  \
+                            or where a measure passes a value, like energy 1000ft-lb";
 
 impl At {
     /// Reads a point on the trajectory: `"600 yd"`, `"0.8 s"`, `"far zero"`,
@@ -292,7 +365,10 @@ impl At {
             "transonic" => At::Mach(1.2),
             "subsonic" => At::Mach(1.0),
             _ => {
-                if let Some(m) = t.strip_prefix("mach ") {
+                if let Some(m) = t.strip_prefix("mach ")
+                    && !m.ends_with(" rising")
+                    && !m.ends_with(" falling")
+                {
                     let m: f64 = m
                         .trim()
                         .parse()
@@ -301,6 +377,10 @@ impl At {
                         return Err(format!("\"{text}\": the Mach number must be above 0"));
                     }
                     return Ok(At::Mach(m));
+                }
+                // "mach=1.5", "energy 1000 ft-lb", "height 1in falling".
+                if let Some(c) = Condition::parse(&t) {
+                    return Ok(At::Crossing(c?));
                 }
                 for (prefix, rising) in [("rising to ", true), ("falling to ", false)] {
                     if let Some(h) = t.strip_prefix(prefix) {
@@ -319,7 +399,7 @@ impl At {
                 }
                 let (dim, v) = units::parse_any(&t, &[Dim::Length, Dim::Time]).map_err(|_| {
                     format!(
-                        "\"{}\" is not a point on the trajectory: give {AT_NAMES}",
+                        "\"{}\" is not a point on the trajectory\n  give {AT_NAMES}",
                         text.trim()
                     )
                 })?;
@@ -358,13 +438,6 @@ pub struct Spec {
     pub drop_zero_windage: bool,
     /// What the command line changed, for the report.
     pub notes: Vec<String>,
-}
-
-impl Spec {
-    /// Whether some part of a zero is in use.
-    pub fn zeroed(&self) -> bool {
-        self.given.contains_key(&Key::Zero) && !(self.drop_zero_height && self.drop_zero_windage)
-    }
 }
 
 type V = Option<Spanned<toml::Value>>;
@@ -443,6 +516,7 @@ struct ObserveIn {
     time: V,
     energy: V,
     distance: V,
+    mach: V,
 }
 
 /// A built-in preset: name, what it means, and its contents.
@@ -496,8 +570,7 @@ pub static PRESETS: &[Preset] = &[
     },
     Preset {
         name: "stp",
-        about: "IUPAC standard temperature and pressure (a general reference, not a \
-                shooting one); gives no humidity",
+        about: "IUPAC standard temperature and pressure, not a shooting one; no humidity",
         text: "[weather]\ntemperature = \"0 C\"\nstation_pressure = \"100 kPa\"\n",
         includes: &[],
     },
@@ -642,6 +715,7 @@ fn read_contents(
             (Observed::Time, &block.time),
             (Observed::Energy, &block.energy),
             (Observed::Distance, &block.distance),
+            (Observed::Mach, &block.mach),
         ];
         let before = observations.len();
         for (observed, v) in measures {
@@ -678,6 +752,12 @@ fn check_observation(observed: Observed, at: At) -> Result<(), String> {
             Err("a distance at a distance says nothing".into())
         }
         (Observed::Time, At::TimeS(..)) => Err("a time at a time says nothing".into()),
+        (Observed::Mach, At::Mach(_)) => Err("a Mach number at a Mach number says nothing".into()),
+        (o, At::Crossing(c)) if c.observed == o => Err(format!(
+            "a {} where the {} passes a value says nothing",
+            o.name(),
+            o.name()
+        )),
         _ => Ok(()),
     }
 }
@@ -722,7 +802,10 @@ fn read(name: &str) -> Result<Contents, String> {
             .find(|p| p.name.eq_ignore_ascii_case(preset))
             .ok_or_else(|| {
                 let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
-                format!("unknown preset @{preset} (there are {})", names.join(", "))
+                format!(
+                    "unknown preset @{preset}\n  the presets are {}",
+                    names.join(", ")
+                )
             })?;
         let name = p.name;
         return read_contents(
@@ -1000,9 +1083,21 @@ pub fn split_at_word(text: &str) -> Option<(&str, &str)> {
     Some((&text[..i], &text[i + 4..]))
 }
 
+/// Lists the keys a table at a time, one table to a line.
 fn unknown_key(path: &str) -> String {
-    let all: Vec<_> = KEYS.iter().map(|k| k.path()).collect();
-    format!("unknown key {path}; the keys are: {}", all.join(", "))
+    let mut tables: Vec<(&str, Vec<&str>)> = Vec::new();
+    for k in KEYS {
+        let (table, name) = k.path().split_once('.').unwrap_or(("", k.path()));
+        match tables.last_mut() {
+            Some((t, names)) if *t == table => names.push(name),
+            _ => tables.push((table, vec![name])),
+        }
+    }
+    let mut out = format!("unknown key {path}; the keys are");
+    for (table, names) in tables {
+        out += &format!("\n  {table}: {}", names.join(", "));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1075,6 +1170,28 @@ mod tests {
         assert_eq!(o.observed, Observed::Elevation);
         assert!(parse_observation("elevation 3.9 mil", Source::Set).is_err());
         assert!(parse_observation("speed 3 fps at 1 yd", Source::Set).is_err());
+        let energy = |text: &str| match At::parse(text).unwrap() {
+            At::Crossing(c) => c,
+            at => panic!("{at:?}"),
+        };
+        for text in [
+            "energy 1000ft-lb",
+            "energy=1000 ft-lb",
+            "Energy = 1000ft-lb",
+        ] {
+            let c = energy(text);
+            assert_eq!(
+                (c.observed, c.unit, c.direction),
+                (Observed::Energy, "ft-lb", Direction::Either)
+            );
+            assert!((c.value - 1_355.817_948).abs() < 1e-6);
+        }
+        assert_eq!(energy("height 1in falling").direction, Direction::Falling);
+        assert_eq!(energy("mach=1.5 rising").value, 1.5);
+        assert!(At::parse("energy").unwrap_err().contains("give the value"));
+        assert!(At::parse("energy 1000").unwrap_err().contains("no unit"));
+        assert!(At::parse("energy 1000ft-lb+-5").is_err());
+        assert!(parse_observation("energy 900ft-lb at energy 1000ft-lb", Source::Set).is_err());
     }
 
     #[test]
@@ -1159,7 +1276,8 @@ mod tests {
         // Hints use the no-space style.
         let e = with(&[], &["load.bc"], &[], &[]).unwrap_err();
         assert!(e.ends_with("like load.bc=0.3lb/in2"), "{e}");
-        assert!(AT_NAMES.ends_with("rising to -4in, falling to -4in"));
+        assert!(AT_NAMES.contains("rising to -4in, falling to -4in"));
+        assert!(AT_NAMES.ends_with("like energy 1000ft-lb"));
         assert_eq!(Key::Drag.sample(), "G7");
     }
 }

@@ -97,8 +97,8 @@ fn steep_angles_still_give_two_crossings() {
         s.look_angle_rad = degrees.to_radians();
         let sol = zero_by_solver(s, units::yards(100.0));
         s.elevation_rad = sol;
-        let near = event_at(&s, Event::RisingThroughSight).unwrap();
-        let far = event_at(&s, Event::FallingThroughSight).unwrap();
+        let near = event_at(&s, Event::near_zero()).unwrap();
+        let far = event_at(&s, Event::far_zero()).unwrap();
         close(near.position_m.x, units::yards(100.0), 1e-3);
         assert!(
             far.position_m.x > units::yards(1500.0),
@@ -126,10 +126,7 @@ fn a_very_long_zero_lobs_the_bullet() {
     let mil = units::to_mil(s.elevation_rad);
     assert!((250.0..300.0).contains(&mil), "{mil}");
     close(
-        event_at(&s, Event::FallingThroughSight)
-            .unwrap()
-            .position_m
-            .x,
+        event_at(&s, Event::far_zero()).unwrap().position_m.x,
         d,
         1e-3,
     );
@@ -177,17 +174,11 @@ fn a_sight_below_the_bore_crosses_once() {
     s.sight_height_m = units::inches(-2.0);
     s.elevation_rad = s.zero_elevation(units::yards(100.0), 0.0).unwrap();
     close(
-        event_at(&s, Event::FallingThroughSight)
-            .unwrap()
-            .position_m
-            .x,
+        event_at(&s, Event::far_zero()).unwrap().position_m.x,
         units::yards(100.0),
         1e-3,
     );
-    assert_eq!(
-        event_at(&s, Event::RisingThroughSight),
-        Err(Error::NotReached)
-    );
+    assert_eq!(event_at(&s, Event::near_zero()), Err(Error::NotReached));
 }
 
 #[test]
@@ -206,10 +197,10 @@ fn mach_events_never_reached_or_reached_at_once() {
     let muzzle = s.at_distance(0.0).unwrap().mach;
     close(muzzle, 2.43, 0.01);
     // Slowing through mach 5 never happens: it starts slower.
-    assert_eq!(event_at(&s, Event::MachBelow(5.0)), Err(Error::NotReached));
-    let just_below = event_at(&s, Event::MachBelow(muzzle - 0.03)).unwrap();
+    assert_eq!(event_at(&s, Event::mach_below(5.0)), Err(Error::NotReached));
+    let just_below = event_at(&s, Event::mach_below(muzzle - 0.03)).unwrap();
     assert!(just_below.position_m.x < units::yards(50.0));
-    let transonic = event_at(&s, Event::MachBelow(1.2)).unwrap();
+    let transonic = event_at(&s, Event::mach_below(1.2)).unwrap();
     close(
         transonic.position_m.x,
         units::yards(1103.0),
@@ -222,19 +213,19 @@ fn heights_above_the_top_or_below_the_muzzle_are_not_reached_rising() {
     let s = zeroed();
     let top = event_at(&s, Event::MaxOrdinate).unwrap().position_m.y;
     assert_eq!(
-        event_at(&s, Event::RisingToHeight(top + 0.01)),
+        event_at(&s, Event::rising_to(top + 0.01)),
         Err(Error::NotReached)
     );
     assert_eq!(
-        event_at(&s, Event::FallingToHeight(top + 0.01)),
+        event_at(&s, Event::falling_to(top + 0.01)),
         Err(Error::NotReached)
     );
     assert_eq!(
-        event_at(&s, Event::RisingToHeight(-s.sight_height_m - 0.01)),
+        event_at(&s, Event::rising_to(-s.sight_height_m - 0.01)),
         Err(Error::NotReached)
     );
     // Falling a long way is fine: a kilometre below the line of sight.
-    let deep = event_at(&s, Event::FallingToHeight(-1000.0)).unwrap();
+    let deep = event_at(&s, Event::falling_to(-1000.0)).unwrap();
     assert!(deep.position_m.x > units::yards(4000.0));
 }
 
@@ -395,7 +386,7 @@ fn predictions_past_the_end_are_not_reached() {
     let sol = p.solve().unwrap();
     for event in [
         Event::Distance(1e9),
-        Event::MachBelow(0.01),
+        Event::mach_below(0.01),
         Event::Time(1e6),
     ] {
         assert_eq!(
