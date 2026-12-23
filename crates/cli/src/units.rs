@@ -380,19 +380,35 @@ pub fn plain(x: f64) -> String {
     }
 }
 
-/// A value as written, with a space between number and unit for display:
-/// `"650yd"` becomes `"650 yd"`.
-pub fn spaced(text: &str) -> String {
-    match number_and_unit(text.split("+-").next().unwrap_or(text)) {
-        Ok((_, unit)) if !unit.is_empty() => {
-            let t = text.trim();
-            let number = &t[..t.len()
-                - t.trim_start_matches(|c: char| c.is_ascii_digit() || ".+-eE".contains(c))
-                    .len()];
-            format!("{} {}", number.trim(), t[number.len()..].trim())
+/// A value as given, formatted for a heading: the number written out plainly
+/// and the unit's short name after a space, so `"650yd"` is `"650 yd"`,
+/// `"1e6yd"` is `"1000000 yd"` and `"650 yards+-5"` is `"650 yd ±5"`. Text
+/// that is not a number and a unit is shown as it is.
+pub fn shown(text: &str) -> String {
+    let text = text.trim();
+    let (main, spread) = match text.split_once("+-").or_else(|| text.split_once('±')) {
+        Some((main, spread)) => (main, Some(spread)),
+        None => (text, None),
+    };
+    let one = |part: &str| match number_and_unit(part) {
+        Ok((number, "")) => Some(plain(number)),
+        Ok((number, unit)) => Some(format!(
+            "{} {}",
+            plain(number),
+            find(unit).map_or(unit, |u| u.names[0])
+        )),
+        Err(_) => None,
+    };
+    let Some(mut out) = one(main) else {
+        return text.to_string();
+    };
+    if let Some(spread) = spread {
+        match one(spread) {
+            Some(s) => out += &format!(" ±{s}"),
+            None => return text.to_string(),
         }
-        _ => text.trim().to_string(),
     }
+    out
 }
 
 /// Parses a range of distances, `"100yd..1000yd"`, and a step, `"100yd"`.
@@ -522,6 +538,18 @@ mod tests {
                 .contains("did you mean 1.5%?")
         );
         close(parse("50%+-5", Dim::Fraction).unwrap().sigma.unwrap(), 0.05);
+    }
+
+    #[test]
+    fn values_are_shown_plainly() {
+        assert_eq!(shown("650yd"), "650 yd");
+        assert_eq!(shown(" 650 yd "), "650 yd");
+        assert_eq!(shown("1e6yd"), "1000000 yd");
+        assert_eq!(shown("2.5E2 Yards"), "250 yd");
+        assert_eq!(shown("0.50km"), "0.5 km");
+        assert_eq!(shown("650yd+-5yd"), "650 yd ±5 yd");
+        assert_eq!(shown("650yd±5"), "650 yd ±5");
+        assert_eq!(shown("far"), "far");
     }
 
     #[test]

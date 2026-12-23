@@ -323,16 +323,13 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
                 let (value, rest) = ask.format(*answer);
-                let moa = value_in(block[i + 1].1, "moa").map_or(0.0, |v| v.0);
                 let mil = value_in(*answer, "mil").map_or(0.0, |v| v.0);
                 let way = if mil < 0.0 { down } else { up };
                 let value = value.trim_start_matches('-').to_string();
-                (
-                    way.to_string(),
-                    value,
-                    rest,
-                    format!("{} moa", fixed(moa.abs(), 1)),
-                )
+                // No moa figure where there is no answer.
+                let moa = value_in(block[i + 1].1, "moa")
+                    .map_or_else(String::new, |v| format!("{} moa", fixed(v.0.abs(), 1)));
+                (way.to_string(), value, rest, moa)
             };
             rows.push(angle(0, "up", "down"));
             rows.push(angle(2, "right", "left"));
@@ -348,7 +345,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&format!("{}\n", units::spaced(d)));
+            out.push_str(&format!("{}\n", units::shown(d)));
             out.push_str(&table);
         }
         Ok(out)
@@ -379,7 +376,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
             if spec.given.contains_key(&Key::Elevation) {
                 plan.free.push("rifle.elevation".into());
             }
-            Some((units::spaced(d), plan))
+            Some((units::shown(d), plan))
         }
     };
     if recipe.explain {
@@ -401,12 +398,12 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         if let Some((d, _)) = &second {
             let (ask, answer) = &run.answers[4];
             let (value, rest) = ask.format(*answer);
-            let moa = value_in(run.answers[5].1, "moa").map_or(0.0, |v| v.0);
             let way = if value.starts_with('-') { "down" } else { "up" };
+            let moa = value_in(run.answers[5].1, "moa")
+                .map_or_else(String::new, |v| format!("   ({} moa)", fixed(v.0.abs(), 1)));
             out += &format!(
-                "\nMoved to {d}: dial {way} {} {rest}   ({} moa)\n",
+                "\nMoved to {d}: dial {way} {} {rest}{moa}\n",
                 value.trim_start_matches('-'),
-                fixed(moa.abs(), 1)
             );
         }
         Ok(out)
