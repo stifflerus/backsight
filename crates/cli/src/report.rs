@@ -718,7 +718,30 @@ pub fn default_columns(system: System, has_mass: bool) -> Vec<Column> {
         .collect()
 }
 
-/// The range table, as text or CSV.
+/// How many rows a table over `range` (start, end and step, in metres) has.
+/// There is no limit: a table as long as the range and step ask for is
+/// printed in full.
+pub fn table_rows(range: (f64, f64, f64)) -> usize {
+    let (start, end, step) = range;
+    ((end - start) / step + 1e-6).floor() as usize + 1
+}
+
+/// Decimals for the distance column, so that rows `step` apart (in the unit
+/// shown) never look the same: none for whole numbers, as few as show the
+/// start and step exactly, or else enough to tell the rows apart.
+pub fn distance_places(start: f64, step: f64) -> usize {
+    let whole = |x: f64, p: i32| {
+        let scaled = x * 10f64.powi(p);
+        (scaled - scaled.round()).abs() < 1e-6 * scaled.abs().max(1.0)
+    };
+    (0..=6)
+        .find(|&p| whole(start, p) && whole(step, p))
+        .map_or_else(
+            || (-step.log10()).ceil().clamp(0.0, 6.0) as usize,
+            |p| p as usize,
+        )
+}
+
 pub fn table(
     system: System,
     s: &Solution<f64>,
@@ -726,17 +749,12 @@ pub fn table(
     range: (f64, f64, f64),
     csv: bool,
 ) -> Result<String, String> {
-    let (start, end, step) = range;
+    let (start, _, step) = range;
     let shot = s.shot().map_err(error)?;
     let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut distances = Vec::new();
-    let mut i = 0;
-    loop {
+    for i in 0..table_rows(range) {
         let d = start + step * i as f64;
-        if d > end + step * 1e-6 || i > 10_000 {
-            break;
-        }
-        i += 1;
         let mut row = Vec::new();
         for c in columns {
             let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
@@ -760,6 +778,10 @@ pub fn table(
         rows.push(row);
     }
 
+    let places = distance_places(
+        to_unit(start, system.distance()),
+        to_unit(step, system.distance()),
+    );
     let mut out = String::new();
     if csv {
         let mut header = vec![format!("distance_{}", system.distance())];
@@ -772,7 +794,7 @@ pub fn table(
         }
         let _ = writeln!(out, "{}", header.join(","));
         for (d, row) in distances.iter().zip(&rows) {
-            let mut cells = vec![fixed(*d, 3)];
+            let mut cells = vec![fixed(*d, places.max(3))];
             for (c, (v, sg)) in columns.iter().zip(row) {
                 // Three places more than the text table: plenty for any use.
                 let places = if c.mach { 4 } else { c.places() + 3 };
@@ -799,7 +821,7 @@ pub fn table(
     header.extend(columns.iter().map(|c| c.header()));
     let mut grid: Vec<Vec<(String, String)>> = Vec::new();
     for (d, row) in distances.iter().zip(&rows) {
-        let mut cells = vec![(format!("{d:.0}"), String::new())];
+        let mut cells = vec![(fixed(*d, places), String::new())];
         for (c, (v, sg)) in columns.iter().zip(row) {
             let places = if c.mach { 2 } else { c.places() };
             cells.push(if v.is_nan() {
@@ -865,4 +887,38 @@ pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     notes(&mut out, spec, built);
     let _ = writeln!(out, "{}\n", status_line(built, s));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_have_every_row_asked_for() {
+        let yd = 0.9144;
+        let rows = |a: f64, b: f64, s: f64| table_rows((a * yd, b * yd, s * yd));
+        assert_eq!(rows(100.0, 1000.0, 100.0), 10);
+        assert_eq!(rows(0.0, 0.0, 1.0), 1);
+        assert_eq!(rows(0.0, 100.0, 0.01), 10_001);
+        // Past the old limit of 10,001 rows: 0..100 yd every millimetre.
+        assert_eq!(table_rows((0.0, 100.0 * yd, 0.001)), 91_441);
+        assert_eq!(table_rows((0.0, 1000.0, 0.01)), 100_001);
+    }
+
+    #[test]
+    fn the_distance_column_tells_rows_apart() {
+        assert_eq!(distance_places(100.0, 100.0), 0);
+        assert_eq!(distance_places(0.0, 1.5), 1);
+        assert_eq!(distance_places(0.0, 0.25), 2);
+        assert_eq!(distance_places(0.5, 1.0), 1);
+        // 1 mm in yards is 0.0010936 yd, never whole: enough places that
+        // rows a step apart differ.
+        let step = 0.001 / 0.9144;
+        let p = distance_places(0.0, step);
+        assert_eq!(p, 3);
+        let shown: Vec<String> = (0..20).map(|i| fixed(i as f64 * step, p)).collect();
+        assert!(shown.windows(2).all(|w| w[0] != w[1]), "{shown:?}");
+        // A step that is whole after float noise is still whole.
+        assert_eq!(distance_places(0.0, 0.1 * 3.0), 1);
+    }
 }

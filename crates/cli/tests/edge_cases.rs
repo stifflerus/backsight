@@ -427,6 +427,26 @@ fn dope_far_out_still_answers() {
 }
 
 #[test]
+fn dope_beyond_reach_has_no_figure_in_the_other_unit() {
+    let r = std_run("dope-beyond", "dope", &["--at", "1e6yd"]).ok();
+    assert!(r.out.lines().any(|l| l == "1000000 yd"), "{}", r.out);
+    for way in ["up", "right"] {
+        let line = r
+            .out
+            .lines()
+            .find(|l| l.trim_start().starts_with(way))
+            .unwrap();
+        assert!(line.trim_end().ends_with("none"), "{line}");
+        // Imperial dials moa, with mil beside it.
+        assert!(!line.contains("mil"), "{line}");
+    }
+    // Within reach, the figure in the other unit is still there.
+    std_run("dope-within", "dope", &["--at", "650yd"])
+        .ok()
+        .line("up", "mil");
+}
+
+#[test]
 fn moving_the_zero_far_lobs_the_bullet() {
     let r = std_run("move-far", "zero", &["--move", "5000yd"]).ok();
     r.line("Moved to 5000 yd", "dial up")
@@ -439,6 +459,47 @@ fn moving_the_zero_to_where_it_is_dials_nothing() {
     let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
     let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
     assert!(line.contains(" 0.0 moa"), "{line}");
+}
+
+#[test]
+fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
+    // Each command frees this key itself, so the user's --set of it is a
+    // value to free, as it would be from a file.
+    let r = std_run(
+        "freed-mpbr",
+        "mpbr",
+        &["--set", "rifle.elevation=1mil", "--vital", "8in"],
+    )
+    .ok();
+    r.line("freed", "rifle.elevation = \"1mil\" (--set)")
+        .line("MPBR", "yd");
+    let r = std_run(
+        "freed-zero",
+        "zero",
+        &["--set", "rifle.elevation=2mil", "--move", "200yd"],
+    )
+    .ok();
+    r.line("Moved to 200 yd", "dial");
+    let fit = [
+        "--set",
+        "load.velocity=2700fps",
+        "--observe",
+        "velocity 2600fps at 100yd",
+    ];
+    let r = std_run("freed-fit", "fit velocity", &fit).ok();
+    r.line("fitted", "against \"2700fps\" given (--set)");
+    // --explain still prints a solve command that solve accepts.
+    let mut explain = fit.to_vec();
+    explain.push("--explain");
+    let r = std_run("freed-fit", "fit velocity", &explain).ok();
+    assert!(!r.out.contains("--set"), "{}", r.out);
+    // A --free the user typed still clashes with their --set.
+    std_run(
+        "freed-own",
+        "fit velocity",
+        &[&fit[..], &["--free", "load.velocity"]].concat(),
+    )
+    .fails_with("both --set and --free");
 }
 
 #[test]

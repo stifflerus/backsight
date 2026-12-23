@@ -88,6 +88,12 @@ pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
     Changes {
         set,
         free: union(&inputs.free, &plan.free),
+        freed_by_command: plan
+            .free
+            .iter()
+            .filter(|f| !inputs.free.contains(f))
+            .cloned()
+            .collect(),
         drop: union(&inputs.drop, &plan.drop),
         observe,
     }
@@ -168,7 +174,15 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
             words.push(quote(v));
         }
     };
-    option("--set", &c.set);
+    // A value the command frees is only where the solver starts, and `solve`
+    // refuses a key that is both set and free, so leave it out.
+    let set: Vec<String> = c
+        .set
+        .iter()
+        .filter(|s| !c.freed_by_command.iter().any(|f| f == key_of(s)))
+        .cloned()
+        .collect();
+    option("--set", &set);
     option("--free", &c.free);
     option("--drop", &c.drop);
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
@@ -319,16 +333,14 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
                 let (value, rest) = ask.format(*answer);
-                let beside = value_in(block[i + 1].1, other).map_or(0.0, |v| v.0);
                 let shown = value_in(*answer, angle).map_or(0.0, |v| v.0);
                 let way = if shown < 0.0 { down } else { up };
                 let value = value.trim_start_matches('-').to_string();
-                (
-                    way.to_string(),
-                    value,
-                    rest,
-                    format!("{} {other}", fixed(beside.abs(), report::places(other))),
-                )
+                // No figure in the other unit where there is no answer.
+                let beside = value_in(block[i + 1].1, other).map_or_else(String::new, |v| {
+                    format!("{} {other}", fixed(v.0.abs(), report::places(other)))
+                });
+                (way.to_string(), value, rest, beside)
             };
             rows.push(angle(0, "up", "down"));
             rows.push(angle(2, "right", "left"));
@@ -344,7 +356,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&format!("{}\n", units::spaced(d)));
+            out.push_str(&format!("{}\n", units::shown(d)));
             out.push_str(&table);
         }
         Ok(out)
@@ -376,7 +388,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
             if spec.given.contains_key(&Key::Elevation) {
                 plan.free.push("rifle.elevation".into());
             }
-            Some((units::spaced(d), plan))
+            Some((units::shown(d), plan))
         }
     };
     if recipe.explain {
@@ -398,12 +410,13 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         if let Some((d, _)) = &second {
             let (ask, answer) = &run.answers[4];
             let (value, rest) = ask.format(*answer);
-            let beside = value_in(run.answers[5].1, other).map_or(0.0, |v| v.0);
             let way = if value.starts_with('-') { "down" } else { "up" };
+            let beside = value_in(run.answers[5].1, other).map_or_else(String::new, |v| {
+                format!("   ({} {other})", fixed(v.0.abs(), report::places(other)))
+            });
             out += &format!(
-                "\nMoved to {d}: dial {way} {} {rest}   ({} {other})\n",
+                "\nMoved to {d}: dial {way} {} {rest}{beside}\n",
                 value.trim_start_matches('-'),
-                fixed(beside.abs(), report::places(other))
             );
         }
         Ok(out)
