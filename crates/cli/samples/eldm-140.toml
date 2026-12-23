@@ -2,5 +2,5 @@
 [load]
 drag     = "G7"
 bc       = "0.315"            # lb/in², as published
-mass     = "140 gr"
-velocity = "2710 fps +- 15"   # last season's chronograph average
+mass     = "140gr"
+velocity = "2710fps+-15"   # last season's chronograph average

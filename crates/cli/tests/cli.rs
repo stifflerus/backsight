@@ -68,7 +68,9 @@ fn table_matches_the_core_library() {
             "@icao",
             "--csv",
             "--range",
-            "200..1000 yd step 400",
+            "200..1000yd",
+            "--step",
+            "400yd",
         ],
     );
     assert!(r.ok, "{}", r.err);
@@ -321,7 +323,7 @@ fn one_part_of_a_wind_can_be_replaced() {
                 &["table"][..],
                 &args,
                 extra,
-                &["--csv", "--range", "500..500 yd step 100"],
+                &["--csv", "--range", "500yd..500yd"],
             ]
             .concat(),
         );
@@ -696,4 +698,62 @@ fn std_is_suggested_when_all_three_are_missing() {
         "{}",
         r.out
     );
+}
+
+#[test]
+fn values_need_no_space_before_the_unit() {
+    let d = dir("spaces", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let table = |range: &[&str]| {
+        let r = run(
+            &d,
+            &[
+                &["table", "rifle.toml", "load.toml", "@std", "--csv"][..],
+                range,
+            ]
+            .concat(),
+        );
+        assert!(r.ok, "{}", r.err);
+        r.out
+    };
+    let tight = table(&["--range", "100yd..300yd", "--step", "100yd"]);
+    assert_eq!(
+        tight,
+        table(&["--range", "100 yd..300 yd", "--step", "100 yd"])
+    );
+    assert_eq!(tight, table(&["--range", "100..300yd", "--step", "100"]));
+    assert_eq!(tight.lines().count(), 4, "{tight}");
+    // Without --step, a tenth of the range.
+    assert_eq!(table(&["--range", "100yd..200yd"]).lines().count(), 12);
+    let r = run(
+        &d,
+        &[
+            "table",
+            "rifle.toml",
+            "load.toml",
+            "@std",
+            "--range",
+            "100yd..300yd step 100yd",
+        ],
+    );
+    assert!(!r.ok && r.err.contains("--step"), "{}", r.err);
+
+    let r = run(
+        &d,
+        &["dope", "rifle.toml", "load.toml", "@std", "--at", "650yd"],
+    );
+    assert!(r.ok && r.out.contains("\n650 yd\n"), "{}{}", r.out, r.err);
+    let r = run(
+        &d,
+        &[
+            "solve",
+            "rifle.toml",
+            "load.toml",
+            "@std",
+            "--free",
+            "load.velocity",
+            "--observe",
+            "velocity 2600fps+-10fps at 100yd",
+        ],
+    );
+    assert!(r.ok, "{}", r.err);
 }

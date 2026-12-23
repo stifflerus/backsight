@@ -294,32 +294,59 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
     Ok(v.si)
 }
 
-/// Parses a range of distances: `"100 yd..1000 yd step 100 yd"`. A unit
-/// given once applies to the numbers without one. Returns (start, end, step)
-/// in metres.
-pub fn parse_range(text: &str) -> Result<(f64, f64, f64), String> {
-    let usage = || format!("\"{text}\": write a range like \"100 yd..1000 yd step 100 yd\"");
-    let (span, step) = text.split_once("step").ok_or_else(usage)?;
-    let (start, end) = span.split_once("..").ok_or_else(usage)?;
-    let parts = [start, end, step];
+/// A value as written, with a space between number and unit for display:
+/// `"650yd"` becomes `"650 yd"`.
+pub fn spaced(text: &str) -> String {
+    match number_and_unit(text.split("+-").next().unwrap_or(text)) {
+        Ok((_, unit)) if !unit.is_empty() => {
+            let t = text.trim();
+            let number = &t[..t.len()
+                - t.trim_start_matches(|c: char| c.is_ascii_digit() || ".+-eE".contains(c))
+                    .len()];
+            format!("{} {}", number.trim(), t[number.len()..].trim())
+        }
+        _ => text.trim().to_string(),
+    }
+}
+
+/// Parses a range of distances, `"100yd..1000yd"`, and a step, `"100yd"`.
+/// A unit given once applies to the numbers without one, so `"100..1000yd"`
+/// and a bare step work too. Without a step, the range is cut in tenths.
+/// Returns (start, end, step) in metres.
+pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), String> {
+    if range.contains("step") {
+        return Err(format!(
+            "--range \"{range}\": give the step on its own, like --range 100yd..1000yd --step 100yd"
+        ));
+    }
+    let (start, end) = range
+        .split_once("..")
+        .ok_or_else(|| format!("--range \"{range}\": write a range like 100yd..1000yd"))?;
+    let mut parts = vec![start, end];
+    parts.extend(step);
     let mut shared = None;
-    for p in parts {
+    for p in &parts {
         let (_, u) = number_and_unit(p)?;
         if !u.is_empty() {
             shared = Some(u);
         }
     }
-    let shared = shared.ok_or_else(|| format!("\"{text}\" has no unit"))?;
-    let mut out = [0.0; 3];
-    for (o, p) in out.iter_mut().zip(parts) {
+    let shared = shared.ok_or_else(|| format!("--range \"{range}\" has no unit"))?;
+    let mut out = Vec::new();
+    for p in parts {
         let (n, u) = number_and_unit(p)?;
         let u = if u.is_empty() { shared } else { u };
-        *o = parse(&format!("{n} {u}"), Dim::Length)?.si;
+        out.push(parse(&format!("{n}{u}"), Dim::Length)?.si);
     }
-    let [a, b, s] = out;
+    let (a, b) = (out[0], out[1]);
+    let s = match out.get(2) {
+        Some(&s) => s,
+        None if b > a => (b - a) / 10.0,
+        None => 1.0,
+    };
     if !(s > 0.0 && a >= 0.0 && b >= a) {
         return Err(format!(
-            "\"{text}\": the range must run upward from zero or more, with a step above zero"
+            "--range \"{range}\": the range must run upward from zero or more, with a step above zero"
         ));
     }
     Ok((a, b, s))
@@ -369,11 +396,21 @@ mod tests {
         close(parse_direction("3 o'clock").unwrap(), PI / 2.0);
         close(parse_direction("12 oclock").unwrap(), 2.0 * PI);
         close(parse_direction("90 deg").unwrap(), PI / 2.0);
-        let (a, b, s) = parse_range("100..1000 yd step 100").unwrap();
+        let (a, b, s) = parse_range("100..1000yd", Some("100")).unwrap();
         close(a, 91.44);
         close(b, 914.4);
         close(s, 91.44);
-        assert!(parse_range("100..1000").is_err());
+        let (a, b, s) = parse_range("100 m..300 m", None).unwrap();
+        close(a, 100.0);
+        close(b, 300.0);
+        close(s, 20.0);
+        close(parse_range("1km..2km", Some("50m")).unwrap().2, 50.0);
+        assert!(parse_range("100..1000", None).is_err());
+        assert!(
+            parse_range("100yd..1000yd step 100yd", None)
+                .unwrap_err()
+                .contains("--step")
+        );
         let (d, _) = parse_any("1.2 s", &[Dim::Length, Dim::Time]).unwrap();
         assert_eq!(d, Dim::Time);
     }

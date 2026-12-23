@@ -60,7 +60,7 @@ pub struct Inputs {
     /// Problem files and @presets, merged; a fact may be given only once
     #[arg(required = true, value_name = "FILE|@PRESET")]
     pub files: Vec<String>,
-    /// Give or replace a fact, e.g. --set load.bc="0.30 lb/in2"
+    /// Give or replace a fact, e.g. --set load.bc=0.30lb/in2
     #[arg(long = "set", value_name = "KEY=VALUE")]
     pub set: Vec<String>,
     /// Make a given fact unknown, e.g. --free load.bc (or --free wind)
@@ -69,7 +69,7 @@ pub struct Inputs {
     /// Remove a fact or constraint the files give, e.g. --drop rifle.zero.height
     #[arg(long = "drop", value_name = "KEY")]
     pub drop: Vec<String>,
-    /// Add an observation, e.g. --observe "elevation 3.9 mil at 600 yd"
+    /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
     #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
     pub observe: Vec<String>,
     /// Units for results
@@ -100,9 +100,12 @@ struct SolveArgs {
 struct TableArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// Distances, e.g. "100 yd..1000 yd step 100 yd" [default: 100 to 1000, step 100, in yd or m]
-    #[arg(long)]
+    /// Distances, e.g. --range 100yd..1000yd [default: 100 to 1000, in yd or m]
+    #[arg(long, value_name = "START..END")]
     range: Option<String>,
+    /// Distance between rows, e.g. --step 50yd [default: 100 yd or m, or a tenth of --range]
+    #[arg(long, value_name = "DISTANCE")]
+    step: Option<String>,
     /// A column, with an optional unit, e.g. --show "elevation moa"; repeat for more
     #[arg(long = "show", value_name = "COLUMN [UNIT]")]
     show: Vec<String>,
@@ -115,7 +118,7 @@ struct TableArgs {
 struct DopeArgs {
     #[command(flatten)]
     recipe: Recipe,
-    /// A distance, e.g. --at "650 yd"; repeat for more
+    /// A distance, e.g. --at 650yd; repeat for more
     #[arg(long = "at", required = true, value_name = "DISTANCE")]
     at: Vec<String>,
 }
@@ -124,7 +127,7 @@ struct DopeArgs {
 struct ZeroArgs {
     #[command(flatten)]
     recipe: Recipe,
-    /// Also show the effect of moving the zero to this distance, e.g. --move "200 yd"
+    /// Also show the effect of moving the zero to this distance, e.g. --move 200yd
     #[arg(long = "move", value_name = "DISTANCE")]
     to: Option<String>,
 }
@@ -133,7 +136,7 @@ struct ZeroArgs {
 struct MpbrArgs {
     #[command(flatten)]
     recipe: Recipe,
-    /// Height of the vital zone, e.g. --vital "8 in"
+    /// Height of the vital zone, e.g. --vital 8in
     #[arg(long, value_name = "HEIGHT")]
     vital: String,
 }
@@ -171,12 +174,13 @@ fn presets() -> String {
 
 fn table(args: TableArgs) -> Result<String, String> {
     let system = args.inputs.units;
+    let unit = system.distance();
     let range = match &args.range {
-        Some(r) => units::parse_range(r)?,
-        None => {
-            let unit = units::to_unit(1.0, system.distance()).recip();
-            (100.0 * unit, 1000.0 * unit, 100.0 * unit)
-        }
+        Some(r) => units::parse_range(r, args.step.as_deref())?,
+        None => units::parse_range(
+            &format!("100{unit}..1000{unit}"),
+            Some(args.step.as_deref().unwrap_or(&format!("100{unit}"))),
+        )?,
     };
     commands::solved(&args.inputs, &commands::Plan::default(), |run| {
         let columns = if args.show.is_empty() {

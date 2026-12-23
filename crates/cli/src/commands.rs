@@ -278,7 +278,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&format!("{}\n", d.trim()));
+            out.push_str(&format!("{}\n", units::spaced(d)));
             let mut rows = Vec::new();
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
@@ -332,7 +332,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
             if spec.given.contains_key(&Key::Elevation) {
                 plan.free.push("rifle.elevation".into());
             }
-            Some((d.trim(), plan))
+            Some((units::spaced(d), plan))
         }
     };
     if recipe.explain {
@@ -386,14 +386,14 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
     let mut plan = Plan {
         name: "mpbr",
         observe: vec![format!(
-            "height {half} {unit} +- {} {unit} at highest",
+            "height {half}{unit}+-{}{unit} at highest",
             half / 1000.0
         )],
         asks: vec![
             format!("distance {d} at far zero"),
             format!("distance {d} at near zero"),
             format!("distance {d} at highest"),
-            format!("distance {d} at falling to -{half} {unit}"),
+            format!("distance {d} at falling to -{half}{unit}"),
         ],
         ..Default::default()
     };
@@ -401,7 +401,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
     let low_start = sight > size.si / 2.0;
     if low_start {
         plan.asks
-            .push(format!("distance {d} at rising to -{half} {unit}"));
+            .push(format!("distance {d} at rising to -{half}{unit}"));
     }
     if spec.given.contains_key(&Key::Zero) {
         plan.drop.push("rifle.zero.height".into());
