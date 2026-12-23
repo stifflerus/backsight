@@ -157,6 +157,11 @@ fn presets() -> String {
     let mut out = String::new();
     for p in input::PRESETS {
         out.push_str(&format!("@{}  {}\n", p.name, p.about));
+        if !p.includes.is_empty() {
+            let names: Vec<_> = p.includes.iter().map(|n| format!("@{n}")).collect();
+            out.push_str(&format!("    the same as {}\n", names.join(" ")));
+            continue;
+        }
         for line in p.text.lines().filter(|l| !l.starts_with('[')) {
             out.push_str(&format!("    {line}\n"));
         }

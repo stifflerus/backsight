@@ -433,6 +433,23 @@ pub struct Preset {
     pub name: &'static str,
     pub about: &'static str,
     pub text: &'static str,
+    /// Other presets this one is made of, in place of text of its own.
+    pub includes: &'static [&'static str],
+}
+
+impl Preset {
+    /// The preset's contents, with any included presets' put together.
+    pub fn contents(&self) -> String {
+        let mut text = self.text.to_string();
+        for name in self.includes {
+            let p = PRESETS
+                .iter()
+                .find(|p| p.name == *name)
+                .expect("included preset exists");
+            text += &p.contents();
+        }
+        text
+    }
 }
 
 pub static PRESETS: &[Preset] = &[
@@ -440,27 +457,38 @@ pub static PRESETS: &[Preset] = &[
         name: "level",
         about: "a level shot: look angle 0",
         text: "[shot]\nlook_angle = \"0 deg\"\n",
+        includes: &[],
     },
     Preset {
         name: "calm",
         about: "no wind",
         text: "[wind]\nfrom_right = \"0 mph\"\nhead = \"0 mph\"\n",
+        includes: &[],
     },
     Preset {
         name: "icao",
         about: "ICAO standard atmosphere at sea level; most G7 BCs refer to it",
         text: "[weather]\ntemperature = \"15 C\"\nstation_pressure = \"1013.25 hPa\"\nhumidity = \"0 %\"\n",
+        includes: &[],
     },
     Preset {
         name: "metro",
         about: "Army Standard Metro; many G1 BCs refer to it",
         text: "[weather]\ntemperature = \"59 F\"\nstation_pressure = \"29.53 inHg\"\nhumidity = \"78 %\"\n",
+        includes: &[],
     },
     Preset {
         name: "stp",
         about: "IUPAC standard temperature and pressure (a general reference, not a \
                 shooting one); gives no humidity",
         text: "[weather]\ntemperature = \"0 C\"\nstation_pressure = \"100 kPa\"\n",
+        includes: &[],
+    },
+    Preset {
+        name: "std",
+        about: "standard conditions: a level shot, no wind, the ICAO atmosphere",
+        text: "",
+        includes: &["level", "calm", "icao"],
     },
 ];
 
@@ -676,7 +704,11 @@ fn read(name: &str) -> Result<Contents, String> {
             format!("unknown preset @{preset} (there are {})", names.join(", "))
         })?;
         let name = p.name;
-        return read_contents(p.text, &move |_| Source::Preset(name), &format!("@{name}"));
+        return read_contents(
+            &p.contents(),
+            &move |_| Source::Preset(name),
+            &format!("@{name}"),
+        );
     }
     let text = std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
     let path = name.to_string();
@@ -1002,5 +1034,30 @@ mod tests {
             read(&format!("@{}", p.name)).unwrap();
         }
         assert!(read("@nowhere").is_err());
+    }
+
+    #[test]
+    fn std_is_level_calm_icao() {
+        let whole = read("@std").unwrap();
+        let mut parts = Vec::new();
+        for name in ["@level", "@calm", "@icao"] {
+            parts.extend(read(name).unwrap().entries);
+        }
+        // The same facts, in whatever order the tables are read.
+        let values = |e: &[Entry]| {
+            let mut v: Vec<_> = e
+                .iter()
+                .map(|e| (e.key, format!("{:?}", e.value)))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(values(&whole.entries), values(&parts));
+        assert!(
+            whole
+                .entries
+                .iter()
+                .all(|e| e.source == Source::Preset("std"))
+        );
     }
 }

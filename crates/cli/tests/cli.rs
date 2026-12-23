@@ -632,3 +632,14 @@ fn drop_removes_constraints() {
         r.out
     );
 }
+
+#[test]
+fn std_is_the_three_presets() {
+    let d = dir("std", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let three = run(&d, &args(&["table"], &["--csv"]));
+    let one = run(&d, &["table", "rifle.toml", "load.toml", "@std", "--csv"]);
+    assert!(three.ok && one.ok, "{}{}", three.err, one.err);
+    assert_eq!(three.out, one.out);
+    let r = run(&d, &["check", "rifle.toml", "load.toml", "@std", "@icao"]);
+    assert!(!r.ok && r.err.contains("(@std)"), "{}", r.err);
+}

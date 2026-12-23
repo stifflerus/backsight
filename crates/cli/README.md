@@ -3,7 +3,7 @@
 Describe a shot by what you know, in one or more files, and let the solver work out the rest.
 
 ```bash
-cargo run --release -p backsight-cli -- table samples/tikka.toml samples/eldm-140.toml @level @calm @icao
+cargo run --release -p backsight-cli -- table samples/tikka.toml samples/eldm-140.toml @std
 ```
 
 The examples below are run from [`samples/`](samples), using its files.
@@ -14,7 +14,7 @@ The examples below are run from [`samples/`](samples), using its files.
 - **Anything not given is unknown.** There is no list of unknowns to write. `check` says what the data leaves free; every other command needs nothing free.
 - **Common jobs have their own commands; `solve` does everything.** `dope`, `zero`, `mpbr`, `events` and `fit` are fixed recipes on `solve`. Add `--explain` to any of them to print the `solve` command it stands for, as a starting point for your own.
 - **Values carry units.** `"2710 fps"`, `"41 F"`, `"600 yd"`. A value with a dimension and no unit is an error, except a ballistic coefficient, which is always published in lb/in² and may be bare.
-- **Presets** start with `@` and work like files: `@level`, `@calm`, `@icao`, `@metro`, `@stp`. See `backsight presets`.
+- **Presets** start with `@` and work like files: `@level`, `@calm`, `@icao`, `@metro`, `@stp`, and `@std`, which is `@level @calm @icao` together. Use the parts on their own when you have real weather or wind, or `--set` to replace one value. See `backsight presets`.
 
 ## Commands
 
@@ -75,19 +75,19 @@ backsight check tikka.toml eldm-140.toml @level
 A dope card for standard air:
 
 ```bash
-backsight table tikka.toml eldm-140.toml @level @calm @icao
+backsight table tikka.toml eldm-140.toml @std
 ```
 
 What to dial at 650 yd, with today's temperature instead of the preset's:
 
 ```bash
-backsight dope tikka.toml eldm-140.toml @level @calm @icao --at "650 yd" --set weather.temperature="28 F"
+backsight dope tikka.toml eldm-140.toml @std --at "650 yd" --set weather.temperature="28 F"
 ```
 
 Where the 100 yd zero crosses the line of sight, and what a 200 yd zero would do:
 
 ```bash
-backsight zero tikka.toml eldm-140.toml @level @calm @icao --move "200 yd"
+backsight zero tikka.toml eldm-140.toml @std --move "200 yd"
 ```
 
 ```
@@ -109,7 +109,7 @@ Moved to 200 yd: dial up 0.47 mil  ±0.10   (1.6 moa)
 Maximum point-blank range for an 8 in vital zone:
 
 ```bash
-backsight mpbr tikka.toml eldm-140.toml @level @calm @icao --vital "8 in"
+backsight mpbr tikka.toml eldm-140.toml @std --vital "8 in"
 ```
 
 ```
@@ -123,7 +123,7 @@ backsight mpbr tikka.toml eldm-140.toml @level @calm @icao --vital "8 in"
 The same with `solve`, as `--explain` prints it. The 100 yd zero's height is dropped, and "4 in up at the highest point" takes its place:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @level @calm @icao --drop rifle.zero.height --observe "height 4 in +- 0.004 in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4 in"
+backsight solve tikka.toml eldm-140.toml @std --drop rifle.zero.height --observe "height 4 in +- 0.004 in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4 in"
 ```
 
 Fit the BC to a day's drops, keeping the published value in the load file:
@@ -135,7 +135,7 @@ backsight fit bc tikka.toml eldm-140.toml range-day.toml @level --set wind.head=
 Fit it instead to where the bullet was seen to go subsonic:
 
 ```bash
-backsight fit bc tikka.toml eldm-140.toml @level @calm @icao --observe "distance 1290 yd +- 20 yd at subsonic"
+backsight fit bc tikka.toml eldm-140.toml @std --observe "distance 1290 yd +- 20 yd at subsonic"
 ```
 
 ## Files
