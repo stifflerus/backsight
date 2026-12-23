@@ -575,3 +575,73 @@ fn reported_uncertainty_matches_monte_carlo() {
         rel(spread, reported[k], 0.15);
     }
 }
+
+#[test]
+fn analyse_counts_freedom_without_solving() {
+    let t = truth::<f64>();
+    let obs = [
+        Observation::zero(units::yards(100.0)),
+        drop_at(&t, units::yards(600.0)),
+    ];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+    ];
+    let mut p = Problem::new(wrong());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let a = p.analyse().unwrap();
+    assert_eq!((a.unknowns, a.constraints, a.rank), (3, 2, 2));
+    assert_eq!(a.free_count(), 1);
+    assert!(a.is_free(1) && a.is_free(2));
+    // Every quantity unknown at once is allowed, for checking.
+    let all: Vec<_> = [
+        Quantity::MuzzleVelocityMps,
+        Quantity::BallisticCoefficientKgM2,
+        Quantity::ElevationRad,
+        Quantity::AzimuthRad,
+        Quantity::SightHeightM,
+        Quantity::LookAngleRad,
+        Quantity::CrosswindMps,
+        Quantity::TailwindMps,
+        Quantity::TemperatureK,
+        Quantity::StationPressurePa,
+        Quantity::Humidity,
+    ]
+    .map(Unknown::new)
+    .into();
+    p.unknowns = &all;
+    p.weather = Some(Weather::from_sea_level_pressure(101_325.0, 0.0, 288.15, 0.5).unwrap());
+    assert_eq!(p.analyse().unwrap().free_count(), 9);
+}
+
+#[test]
+fn a_combination_wider_than_its_valid_range_is_free() {
+    // Two drops fit BC alone. Freeing the tailwind as well adds a direction
+    // the data barely constrains: its 1σ is wider than the tailwind's whole
+    // valid range, so it counts as free rather than sending the fit to a
+    // bound.
+    let t = truth::<f64>();
+    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    for y in [600.0, 1000.0] {
+        obs.push(drop_at(&t, units::yards(y)));
+    }
+    obs[2].value += units::mil(0.05);
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+        Unknown::new(Quantity::TailwindMps),
+    ];
+    let mut p = Problem::new(t);
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    assert_eq!(p.analyse().unwrap().free_count(), 1);
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Underdetermined);
+    let e = sol.estimates();
+    assert!(e[1].free && e[2].free && !e[0].free);
+    // The solver takes no steps along the free direction, so the tailwind
+    // stays far from the ±100 m/s bound it would otherwise be driven to.
+    assert!(e[2].value.abs() < 5.0, "{}", e[2].value);
+}

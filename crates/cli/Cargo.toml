@@ -1,0 +1,19 @@
+[package]
+name = "backsight-cli"
+description = "Command-line interface to the Backsight ballistics engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "backsight"
+path = "src/main.rs"
+
+[dependencies]
+backsight-core = { path = "../core" }
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+
+[lints.rust]
+unsafe_code = "forbid"

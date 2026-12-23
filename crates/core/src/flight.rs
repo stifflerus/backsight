@@ -61,6 +61,9 @@ pub enum Event<R> {
     MachBelow(R),
     /// Falling to a height relative to the sight, measured vertically, in metres.
     FallingToHeight(R),
+    /// Rising to a height relative to the sight, measured vertically, in
+    /// metres. Only a height above the muzzle's can be risen to.
+    RisingToHeight(R),
 }
 
 #[derive(Clone, Copy)]
@@ -130,8 +133,11 @@ impl<'a, R: Real> Flight<'a, R> {
     pub fn advance_to(&mut self, event: Event<R>) -> Result<Sample<R>, Error> {
         let one = R::from_f64(1.0);
         let zero = R::zero();
-        if let Event::Distance(x) | Event::Time(x) | Event::MachBelow(x) | Event::FallingToHeight(x) =
-            event
+        if let Event::Distance(x)
+        | Event::Time(x)
+        | Event::MachBelow(x)
+        | Event::FallingToHeight(x)
+        | Event::RisingToHeight(x) = event
             && !x.is_finite()
         {
             return Err(Error::InvalidInput("event"));
@@ -185,6 +191,7 @@ impl<'a, R: Real> Flight<'a, R> {
             Event::FallingThroughSight => -s.position.y,
             Event::MachBelow(m) => m - self.acceleration(s.position, s.velocity).1,
             Event::FallingToHeight(h) => h - self.vertical(s.position),
+            Event::RisingToHeight(h) => self.vertical(s.position) - h,
         }
     }
 
@@ -205,6 +212,7 @@ impl<'a, R: Real> Flight<'a, R> {
                 -(w.x * a.x + w.y * a.y + w.z * a.z) / (w.norm() * sound)
             }
             Event::FallingToHeight(_) => -self.vertical(v),
+            Event::RisingToHeight(_) => self.vertical(v),
         }
     }
 

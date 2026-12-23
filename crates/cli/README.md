@@ -1,0 +1,212 @@
+# backsight: the command line
+
+Describe a shot by what you know, in one or more files, and let the solver work out the rest.
+
+```bash
+cargo run --release -p backsight-cli -- table samples/tikka.toml samples/eldm-140.toml @std
+```
+
+The examples below are run from [`samples/`](samples), using its files.
+
+## The idea
+
+- **Several files, merged.** Keep the rifle, the load and the day's weather and observations in separate files, and pass the ones you want. Each fact may be given only once across all files.
+- **Anything not given is unknown.** There is no list of unknowns to write. `check` says what the data leaves free; every other command needs nothing free.
+- **Common jobs have their own commands; `solve` does everything.** `dope`, `zero`, `mpbr`, `events` and `fit` are fixed recipes on `solve`. Add `--explain` to any of them to print the `solve` command it stands for, as a starting point for your own.
+- **Values carry units.** `2710fps`, `41F`, `600yd`. A space before the unit is allowed (`2710 fps`) but never needed, so on the command line most values need no quotes. A value with a dimension and no unit is an error, except a ballistic coefficient, which is always published in lb/in² and may be bare.
+- **Presets** start with `@` and work like files: `@level`, `@calm`, `@icao`, `@metro`, `@stp`, and `@std`, which is `@level @calm @icao` together. Use the parts on their own when you have real weather or wind, or `--set` to replace one value. See `backsight presets`.
+
+## Commands
+
+```
+backsight dope FILES... --at 650yd      what to dial at a distance, with velocity, energy, time
+backsight table FILES...                a range table, as text or CSV
+backsight zero FILES... [--move 200yd]  where the bullet crosses the line of sight; moving the zero
+backsight mpbr FILES... --vital 8in     maximum point-blank range, and the zero that gives it
+backsight events FILES...               crossings, highest point, transonic, subsonic
+backsight fit bc|velocity FILES...      fit the BC or muzzle velocity to observations
+backsight check FILES...                what is given, what is unknown, how many unknowns are free
+backsight solve FILES...                anything: find the unknowns and answer --ask questions
+backsight presets                       list the presets
+```
+
+Options for every command but `presets`:
+
+| Option | Meaning |
+|---|---|
+| `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
+| `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind. |
+| `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
+| `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
+| `--units imperial\|metric` | Units for results (default imperial). |
+| `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
+
+Options for `solve`:
+
+| Option | Meaning |
+|---|---|
+| `--ask "MEASURE [UNIT] at WHERE"` | A question about the solved trajectory, answered with its uncertainty; repeat for more. `--ask "distance yd at far zero"`, `--ask "mach at 1000yd"`. |
+
+Options for `table`:
+
+| Option | Meaning |
+|---|---|
+| `--range 100yd..1000yd` | Distances. A unit given once covers both ends: `100..1000yd`. |
+| `--step 50yd` | Distance between rows. Without it: 100 yd (or m), or a tenth of `--range`. |
+| `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
+| `--csv` | CSV, with an uncertainty column after each value. |
+
+### Measures and places
+
+Observations and questions use the same words.
+
+- **Measures:** `elevation`, `windage` (angles to dial up and right), `height`, `right` (position relative to the line of sight), `velocity`, `time`, `energy`, `distance` (along the line of sight), and for questions only `mach`.
+- **Where:** a distance (`600yd`), a time (`0.8s`), `near zero` (rising through the line of sight), `far zero` (falling through it), `highest` (the highest point above the line of sight), `apex` (above the ground), `transonic` (mach 1.2), `subsonic` (mach 1.0), `mach 1.5`, `rising to -4in`, `falling to -4in`.
+
+A question about a point the bullet never reaches is answered `none`.
+
+## Examples
+
+What is still missing?
+
+```bash
+backsight check tikka.toml eldm-140.toml @level
+```
+
+A dope card for standard air:
+
+```bash
+backsight table tikka.toml eldm-140.toml @std
+```
+
+What to dial at 650 yd, with today's temperature instead of the preset's:
+
+```bash
+backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
+```
+
+Where the 100 yd zero crosses the line of sight, and what a 200 yd zero would do:
+
+```bash
+backsight zero tikka.toml eldm-140.toml @std --move 200yd
+```
+
+```
+Zeroed at 100 yd (tikka.toml:4)
+  near zero       75 yd        may not exist; see below
+  far zero       100 yd  ±56
+  highest point   88 yd  ±7    0.04 in above the line of sight
+
+  The highest point is only 0.04 in (±0.32) above the line of sight, so within the
+  uncertainty the bullet may only touch it, or not reach it, and where it
+  crosses is not well defined. A farther zero gives clear crossings.
+
+Moved to 200 yd: dial up 0.47 mil  ±0.10   (1.6 moa)
+  near zero       37 yd  ±3
+  far zero       200 yd  ±16
+  highest point  120 yd  ±7    1.8 in above the line of sight
+```
+
+Maximum point-blank range for an 8 in vital zone:
+
+```bash
+backsight mpbr tikka.toml eldm-140.toml @std --vital 8in
+```
+
+```
+  zero at           266 yd  ±1     set your zero here
+  near zero          27 yd  ±0.1
+  highest point     149 yd  ±1     4 in above the line of sight
+  near limit     muzzle            the sight height, 1.9 in, is within 4 in
+  MPBR              313 yd  ±2     falls through -4 in
+```
+
+The same with `solve`, as `--explain` prints it. The 100 yd zero's height is dropped, and "4 in up at the highest point" takes its place:
+
+```bash
+backsight solve tikka.toml eldm-140.toml @std --drop rifle.zero.height --observe "height 4in+-0.004in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4in"
+```
+
+Fit the BC to a day's drops, keeping the published value in the load file:
+
+```bash
+backsight fit bc tikka.toml eldm-140.toml range-day.toml @level --set wind.head=0mph
+```
+
+Fit it instead to where the bullet was seen to go subsonic:
+
+```bash
+backsight fit bc tikka.toml eldm-140.toml @std --observe "distance 1290yd+-20yd at subsonic"
+```
+
+## Files
+
+TOML, one table per subject. Every value is a string with its unit.
+
+```toml
+[rifle]
+sight_height = "1.9in"
+zero         = "100yd"   # on target in height and windage: fixes elevation and azimuth
+elevation    = "2.1mil"  # bore above line of sight; rarely given
+azimuth      = "0mil"    # bore right of line of sight; rarely given
+
+[load]
+drag     = "G7"           # G1 or G7; required
+bc       = "0.315"        # lb/in2 if bare, or "214kg/m2"
+velocity = "2710fps"
+mass     = "140gr"       # needed for energy
+
+[shot]
+look_angle = "5deg"      # uphill positive
+
+[weather]
+temperature      = "41F"
+station_pressure = "25.10inHg"   # actual pressure where you stand
+# or: sea_level_pressure = "30.02inHg" with altitude = "4500ft"
+humidity         = "30%"
+
+[wind]                    # the same over the whole range
+speed = "10mph"
+from  = "3 o'clock"       # or an angle clockwise from ahead: "90deg"
+# or by parts: from_right = "8mph", head = "-3mph" (negative is a tailwind)
+
+[settings]
+step     = "10m"         # calculation step
+max_time = "30s"         # give up after this flight time
+
+[[observe]]               # repeat for each observation; files add to the list
+at        = "600yd"      # a distance, a time, or a place such as "subsonic"
+elevation = "3.9mil"     # dialled up to hit
+windage   = "0.2mil+-0.1"
+# also: height, right (positions), velocity, time, energy, distance
+```
+
+### Uncertainties
+
+Add `+- σ` (or `± σ`) to any quantity the solver can find, or to an observation:
+
+- `velocity = "2710fps+-15"` makes the velocity a prior: known to about ±15 fps. The solver may move it, at a cost.
+- `bc = "0.315+-3%"`: a `%` is relative to the value (for humidity it is percentage points).
+- An observation without one gets a default, listed in the output: 0.1 mil for angles, 0.1 mil times the distance for heights, 1 m/s, 1 ms, 1 % of an energy.
+
+### Merging
+
+- A key given in two files is an error that names both places. So is the same quantity given two ways, such as `station_pressure` in one file and `sea_level_pressure` in another.
+- `--set` replaces instead, including a preset's value or the same quantity written another way, and says what it replaced.
+- `--free` removes a fact so that it becomes unknown. Freeing one part of a wind given by speed and direction keeps the other part.
+- `--drop` removes a fact or a constraint without asking the solver to find it.
+- A command's recipe works the same way, and the output says what it changed: `mpbr` drops the zero's height, and `zero --move` sets a new zero.
+
+### Starting values
+
+Unknowns need somewhere for the solver to start: 800 m/s, a typical BC for the drag model, standard weather, no wind, and the elevation of a 100 m zero. They are never treated as data.
+
+## When the solver refuses
+
+Every command counts a combination as free when the data cannot pin it down, including when it pins it down so loosely that a quantity's uncertainty is wider than its whole valid range. Each free combination comes with what would fix it:
+
+```
+Free         1 (one combination, involving BC, head/tailwind)
+             give load.bc, or observe at more distances
+             give a wind, use @calm, or observe windage
+```
