@@ -35,11 +35,14 @@ Options for every command but `presets`:
 | Option | Meaning |
 |---|---|
 | `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
-| `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind. |
+| `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind, and `--free weather` the temperature, pressure and humidity. |
 | `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
+| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an inconsistent or weakly determined fit, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
+
+Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
 
 Options for `solve`:
 
@@ -83,6 +86,12 @@ What to dial at 650 yd, with today's temperature instead of the preset's:
 
 ```bash
 backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
+```
+
+Repeat `--at` for a block per distance, in the order given:
+
+```bash
+backsight dope tikka.toml eldm-140.toml @std --at 300yd --at 600yd
 ```
 
 Where the 100 yd zero crosses the line of sight, and what a 200 yd zero would do:

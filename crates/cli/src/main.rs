@@ -76,6 +76,9 @@ pub struct Inputs {
     /// Units for results: imperial or metric
     #[arg(long, value_enum, default_value_t = System::Imperial, hide_possible_values = true)]
     pub units: System,
+    /// Exit 3 if a fit is inconsistent or weak, or check finds free unknowns
+    #[arg(long)]
+    pub strict: bool,
 }
 
 /// Inputs for a command that is a recipe on `solve`.
@@ -102,7 +105,7 @@ struct TableArgs {
     #[command(flatten)]
     inputs: Inputs,
     /// Distances, e.g. 100yd..1000yd [default: 100 to 1000, in yd or m]
-    #[arg(long, value_name = "START..END")]
+    #[arg(long, value_name = "START..END", allow_hyphen_values = true)]
     range: Option<String>,
     /// Row spacing, e.g. 50yd [default: 100 yd or m, or a tenth of --range]
     #[arg(long, value_name = "DISTANCE")]
@@ -212,6 +215,9 @@ fn run(cli: Cli) -> Result<String, String> {
             let spec = input::gather(&inputs.files, &changes)?;
             let built = build::build_for_check(&spec)?;
             let analysis = built.problem().analyse().map_err(report::error)?;
+            if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
+                commands::fail_check();
+            }
             Ok(report::check(&spec, &built, &analysis))
         }
         Command::Solve(args) => {
@@ -252,6 +258,7 @@ fn emit(to: &mut impl Write, out: &str) -> std::io::Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(out) => match emit(&mut std::io::stdout().lock(), &out) {
+            Ok(()) if commands::check_failed() => ExitCode::from(commands::FAILED_CHECK_STATUS),
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: writing the output: {e}");

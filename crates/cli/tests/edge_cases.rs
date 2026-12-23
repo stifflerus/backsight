@@ -218,10 +218,27 @@ fn malformed_ranges_are_refused() {
         ("500..100yd", "must run upward"),
         ("100yd", "write a range like"),
         ("0..1s", "a length is needed"),
-        ("-100..300yd", "must run upward"),
+        ("-100..300yd", "cannot start behind the muzzle"),
+        ("100...300yd", "write a range like"),
     ] {
         std_run("bad-range", "table", &[&format!("--range={range}")]).fails_with(error);
     }
+    // A range starting with a minus is still a value, not an option.
+    std_run("bad-range", "table", &["--range", "-100..300yd"])
+        .fails_with("cannot start behind the muzzle");
+}
+
+#[test]
+fn names_and_words_ignore_case() {
+    std_run("case", "check", &[]).ok();
+    let d = dir("case", &[]);
+    run_in(&d, &["check", "tikka.toml", "eldm-140.toml", "@STD"]).ok();
+    std_run("case", "solve", &["--ask", "DISTANCE YD AT FAR ZERO"])
+        .ok()
+        .line("distance at the far zero", "yd");
+    std_run("case", "solve", &["--observe", "VELOCITY 2600FPS AT 100YD"]).ok();
+    std_run("case", "solve", &["--ask", "distance mil at far zero"])
+        .fails_with("mil is an angle, but a length is needed");
 }
 
 #[test]
@@ -283,6 +300,120 @@ fn dope_needs_a_distance_past_the_muzzle() {
     std_run("dope", "dope", &["--at", "1s"]).fails_with("a length is needed");
     std_run("dope", "dope", &["--at", "300yd,600yd"]).fails_with("unknown unit");
     std_run("dope", "dope", &["--at", "650yd+-5yd"]).fails_with("cannot have an uncertainty");
+}
+
+#[test]
+fn dope_at_each_distance_given() {
+    // Each --at gets its own block, in the order given, none dropped.
+    let r = std_run("dope-each", "dope", &["--at", "300yd", "--at", "600yd"]).ok();
+    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
+    assert_eq!(headings, ["300 yd", "600 yd"], "{}", r.out);
+    let ups: Vec<f64> = r
+        .out
+        .lines()
+        .filter(|l| l.trim_start().starts_with("up"))
+        .map(|l| number_after(l, "up"))
+        .collect();
+    assert_eq!(ups.len(), 2, "{}", r.out);
+    assert!(ups[0] < ups[1], "{ups:?}");
+    // The same as asking for each alone.
+    let one = std_run("dope-each", "dope", &["--at", "600yd"]).ok();
+    assert_eq!(answer(&one, "up"), ups[1]);
+    let r = std_run("dope-each", "dope", &["--at", "600yd", "--at", "300yd"]).ok();
+    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
+    assert_eq!(headings, ["600 yd", "300 yd"], "{}", r.out);
+}
+
+#[test]
+fn dope_columns_line_up_across_blocks() {
+    // Last digits, units, uncertainties and notes each share a column,
+    // across every block, whatever the unit or the number of digits.
+    let r = std_run("dope-align", "dope", &["--at", "500yd", "--at", "1000yd"]).ok();
+    let rows: Vec<&str> = r.out.lines().filter(|l| l.contains('±')).collect();
+    assert!(rows.len() >= 12, "{}", r.out);
+    let column = |l: &str, c: char| l.char_indices().position(|(_, x)| x == c);
+    let same = |f: &dyn Fn(&str) -> Option<usize>| {
+        let at: Vec<usize> = rows.iter().filter_map(|l| f(l)).collect();
+        assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
+    };
+    same(&|l| column(l, '±'));
+    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    // Each value's last digit is in one column.
+    same(&|l| {
+        let label = l.split_whitespace().next()?;
+        let start = l.find(label)? + label.len();
+        let value = l[start..].trim_start();
+        let begin = l.len() - l[start..].trim_start().len();
+        let number = value.split_whitespace().next()?;
+        Some(begin + number.len())
+    });
+}
+
+/// The character column of `c` in each line, asserting they are all the same.
+fn same_column(lines: &[&str], at: impl Fn(&str) -> Option<usize>, out: &str) {
+    let cols: Vec<usize> = lines.iter().filter_map(|l| at(l)).collect();
+    assert_eq!(cols.len(), lines.len(), "{out}");
+    assert!(cols.windows(2).all(|w| w[0] == w[1]), "{cols:?}\n{out}");
+}
+
+fn char_column(l: &str, i: Option<usize>) -> Option<usize> {
+    i.map(|i| l[..i].chars().count())
+}
+
+#[test]
+fn estimate_columns_line_up_whatever_the_unit() {
+    // Units of different lengths (fps, lb/in², mil) leave ± in one column.
+    let r = std_run(
+        "estimate-align",
+        "fit bc",
+        &["--observe", "elevation 3.9mil at 600yd"],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| {
+            l.contains('±')
+                && !l.trim_start().starts_with('±')
+                && !l.trim_start().starts_with("fitted")
+        })
+        .collect();
+    assert!(
+        rows.len() >= 3 && rows.iter().any(|l| l.contains("lb/in²")),
+        "{}",
+        r.out
+    );
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+}
+
+#[test]
+fn range_table_values_line_up_when_the_uncertainty_grows() {
+    // ±8.4 then ±12.6: the values and the ± still keep their columns.
+    let r = std_run(
+        "table-align",
+        "table",
+        &[
+            "--range",
+            "1000yd..1800yd",
+            "--step",
+            "200yd",
+            "--show",
+            "height in",
+            "--show",
+            "windage mil",
+        ],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    assert_eq!(rows.len(), 5, "{}", r.out);
+    let has = |s: &str| rows.iter().any(|l| l.contains(s));
+    assert!(has("±8.") && has("±12."), "{}", r.out);
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+    same_column(&rows, |l| char_column(l, l.rfind('±')), &r.out);
 }
 
 #[test]
@@ -705,6 +836,41 @@ fn shell_words(line: &str) -> Vec<String> {
         words.push(word);
     }
     words
+}
+
+#[test]
+fn strict_exits_3_when_the_result_fails_its_own_check() {
+    let code = |test: &str, command: &str, rest: &[&str]| {
+        let d = dir(test, &[]);
+        let mut args = vec![command, "tikka.toml", "eldm-140.toml"];
+        args.extend_from_slice(rest);
+        let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
+            .args(&args)
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    };
+    // An elevation that misses the zero is inconsistent: printed either way,
+    // but only --strict says so in the exit status.
+    let wrong = ["@std", "--set", "rifle.elevation=2mil"];
+    let (plain, out) = code("strict", "solve", &wrong);
+    assert_eq!(plain, Some(0));
+    assert!(out.starts_with("Inconsistent"), "{out}");
+    let (strict, out) = code("strict", "solve", &[&wrong[..], &["--strict"]].concat());
+    assert_eq!(strict, Some(3));
+    assert!(out.starts_with("Inconsistent"), "{out}");
+    // Recipes too.
+    let dope = [&wrong[..], &["--at", "300yd", "--strict"]].concat();
+    assert_eq!(code("strict", "dope", &dope).0, Some(3));
+    // A good fit passes.
+    assert_eq!(code("strict", "solve", &["@std", "--strict"]).0, Some(0));
+    // check fails it when unknowns are left free: here, all the weather.
+    assert_eq!(code("strict", "check", &["--strict"]).0, Some(3));
+    assert_eq!(code("strict", "check", &["@std", "--strict"]).0, Some(0));
 }
 
 // ---- --set, --free and --drop ----
