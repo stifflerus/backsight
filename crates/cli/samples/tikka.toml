@@ -1,0 +1,4 @@
+# A rifle: what stays the same from day to day.
+[rifle]
+sight_height = "1.9 in"
+zero         = "100 yd"   # on target in height and windage

@@ -1,0 +1,14 @@
+# One day at the range: the weather, and where the shots went.
+[weather]
+temperature      = "41 F"
+station_pressure = "25.10 inHg"
+humidity         = "30 %"
+
+[[observe]]
+at        = "600 yd"
+elevation = "3.9 mil"
+
+[[observe]]
+at        = "1000 yd"
+elevation = "8.6 mil +- 0.1"
+windage   = "-0.4 mil"

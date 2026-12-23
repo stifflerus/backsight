@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Turning merged facts into a problem for the solver.
+//!
+//! Every quantity in the registry is either given (fixed, or a prior if it
+//! has an uncertainty) or unknown. Unknowns need somewhere to start; the
+//! starting values here are never data.
+use crate::input::{At, DragModel, Entry, Key, Observed, Source, Spec, polar_wind};
+use backsight_core::{
+    BallisticCoefficient, Drag, Event, G1, G7, Measure, Observation, Problem, Quantity, Shot,
+    Unknown, Weather, WindSegment,
+};
+
+pub const QUANTITIES: [Quantity; Quantity::COUNT] = [
+    Quantity::MuzzleVelocityMps,
+    Quantity::BallisticCoefficientKgM2,
+    Quantity::ElevationRad,
+    Quantity::AzimuthRad,
+    Quantity::SightHeightM,
+    Quantity::LookAngleRad,
+    Quantity::CrosswindMps,
+    Quantity::TailwindMps,
+    Quantity::TemperatureK,
+    Quantity::StationPressurePa,
+    Quantity::Humidity,
+];
+
+/// Where a quantity starts when it is unknown.
+fn start(q: Quantity, drag: DragModel) -> f64 {
+    match q {
+        Quantity::MuzzleVelocityMps => 800.0,
+        Quantity::BallisticCoefficientKgM2 => match drag {
+            DragModel::G1 => 0.45 * 703.069_58,
+            DragModel::G7 => 0.25 * 703.069_58,
+        },
+        Quantity::SightHeightM => 0.04,
+        Quantity::TemperatureK => 288.15,
+        Quantity::StationPressurePa => 101_325.0,
+        Quantity::Humidity => 0.5,
+        _ => 0.0,
+    }
+}
+
+/// A plain name for a quantity.
+pub fn name_of(q: Quantity) -> &'static str {
+    match q {
+        Quantity::MuzzleVelocityMps => "muzzle velocity",
+        Quantity::BallisticCoefficientKgM2 => "BC",
+        Quantity::ElevationRad => "elevation",
+        Quantity::AzimuthRad => "azimuth",
+        Quantity::SightHeightM => "sight height",
+        Quantity::LookAngleRad => "look angle",
+        Quantity::CrosswindMps => "crosswind",
+        Quantity::TailwindMps => "head/tailwind",
+        Quantity::TemperatureK => "temperature",
+        Quantity::StationPressurePa => "station pressure",
+        Quantity::Humidity => "humidity",
+        _ => "?",
+    }
+}
+
+/// A given quantity: value, uncertainty, and how it was written.
+#[derive(Clone, Debug)]
+pub struct Given {
+    pub quantity: Quantity,
+    pub value: f64,
+    pub sigma: Option<f64>,
+    pub text: String,
+    pub source: Source,
+}
+
+/// What a constraint is, for reports.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub observed: Observed,
+    pub at: At,
+    pub zero: bool,
+    pub source: Source,
+}
+
+/// A problem ready for the solver, owning everything it borrows.
+pub struct Built {
+    pub drag: DragModel,
+    pub given: Vec<Given>,
+    pub unknowns: Vec<Unknown<f64>>,
+    pub observations: Vec<Observation<f64>>,
+    pub labels: Vec<Label>,
+    pub mass_kg: Option<f64>,
+    pub notes: Vec<String>,
+    values: [f64; Quantity::COUNT],
+    wind: Vec<WindSegment<f64>>,
+    step_m: Option<f64>,
+    max_time_s: Option<f64>,
+}
+
+fn entry_given(q: Quantity, e: &Entry, value: f64, sigma: Option<f64>) -> Given {
+    Given {
+        quantity: q,
+        value,
+        sigma,
+        text: e.text.clone(),
+        source: e.source.clone(),
+    }
+}
+
+/// The given value of a quantity, if any.
+fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
+    let g = &spec.given;
+    let direct = |key: Key, sign: f64| {
+        g.get(&key).map(|e| {
+            let v = e.number();
+            entry_given(q, e, sign * v.si, v.sigma)
+        })
+    };
+    let polar = |part: fn(f64, f64) -> f64| -> Result<Option<Given>, String> {
+        if !g.contains_key(&Key::WindSpeed) && !g.contains_key(&Key::WindFrom) {
+            return Ok(None);
+        }
+        let (speed, dir) = polar_wind(g)?;
+        let e = &g[&Key::WindSpeed];
+        let mut out = entry_given(q, e, part(speed, dir), None);
+        out.text = format!("{} from {}", e.text, g[&Key::WindFrom].text);
+        Ok(Some(out))
+    };
+    Ok(match q {
+        Quantity::MuzzleVelocityMps => direct(Key::Velocity, 1.0),
+        Quantity::BallisticCoefficientKgM2 => direct(Key::Bc, 1.0),
+        Quantity::ElevationRad => direct(Key::Elevation, 1.0),
+        Quantity::AzimuthRad => direct(Key::Azimuth, 1.0),
+        Quantity::SightHeightM => direct(Key::SightHeight, 1.0),
+        Quantity::LookAngleRad => direct(Key::LookAngle, 1.0),
+        Quantity::TemperatureK => direct(Key::Temperature, 1.0),
+        Quantity::Humidity => direct(Key::Humidity, 1.0),
+        // The solver's crosswind blows towards the right, and its tailwind
+        // towards the target: the opposite of "from".
+        Quantity::CrosswindMps => match direct(Key::WindFromRight, -1.0) {
+            Some(x) => Some(x),
+            None => polar(|s, d| -s * d.sin())?,
+        },
+        Quantity::TailwindMps => match direct(Key::WindHead, -1.0) {
+            Some(x) => Some(x),
+            None => polar(|s, d| -s * d.cos())?,
+        },
+        Quantity::StationPressurePa => match direct(Key::StationPressure, 1.0) {
+            Some(x) => Some(x),
+            None => match g.get(&Key::SeaLevelPressure) {
+                None => None,
+                Some(e) => {
+                    let alt = g.get(&Key::Altitude).ok_or_else(|| {
+                        format!(
+                            "{}: weather.sea_level_pressure needs weather.altitude",
+                            e.source
+                        )
+                    })?;
+                    let v = e.number();
+                    let station =
+                        Weather::from_sea_level_pressure(v.si, alt.number().si, 288.15, 0.0)
+                            .map_err(|err| format!("{}: {err}", alt.source))?
+                            .station_pressure_pa;
+                    let ratio = station / v.si;
+                    let mut out = entry_given(q, e, station, v.sigma.map(|s| s * ratio));
+                    out.text = format!("{} at sea level, {} altitude", e.text, alt.text);
+                    Some(out)
+                }
+            },
+        },
+        _ => None,
+    })
+}
+
+pub fn build(spec: &Spec) -> Result<Built, String> {
+    let drag = match spec.given.get(&Key::Drag) {
+        Some(Entry {
+            value: crate::input::Parsed::Drag(d),
+            ..
+        }) => *d,
+        _ => return Err("load.drag is not given: say G1 or G7".into()),
+    };
+    let mut values = [0.0; Quantity::COUNT];
+    let mut given_list = Vec::new();
+    let mut unknowns = Vec::new();
+    for (i, q) in QUANTITIES.into_iter().enumerate() {
+        match given(spec, q)? {
+            Some(g) => {
+                values[i] = g.value;
+                if let Some(sigma) = g.sigma {
+                    unknowns.push(Unknown::known(q, g.value, sigma));
+                }
+                given_list.push(g);
+            }
+            None => {
+                values[i] = start(q, drag);
+                unknowns.push(Unknown::new(q));
+            }
+        }
+    }
+
+    let mut notes = Vec::new();
+    if spec.given.contains_key(&Key::Altitude) && !spec.given.contains_key(&Key::SeaLevelPressure) {
+        notes.push(
+            "note        weather.altitude is used only with weather.sea_level_pressure".into(),
+        );
+    }
+
+    let mut observations = Vec::new();
+    let mut labels = Vec::new();
+    if let Some(zero) = spec.given.get(&Key::Zero) {
+        let d = zero.number().si;
+        for (measure, observed) in [
+            (Measure::HeightM, Observed::Height),
+            (Measure::WindageM, Observed::Right),
+        ] {
+            observations.push(Observation::new(Event::Distance(d), measure, 0.0));
+            labels.push(Label {
+                observed,
+                at: At::DistanceM(d),
+                zero: true,
+                source: zero.source.clone(),
+            });
+        }
+    }
+    for o in &spec.observations {
+        let at = match o.at {
+            At::DistanceM(d) => Event::Distance(d),
+            At::TimeS(t) => Event::Time(t),
+        };
+        let measure = match o.observed {
+            Observed::Elevation => Measure::ElevationCorrectionRad,
+            Observed::Windage => Measure::WindageCorrectionRad,
+            Observed::Height => Measure::HeightM,
+            Observed::Right => Measure::WindageM,
+            Observed::Velocity => Measure::SpeedMps,
+            Observed::Time => Measure::TimeS,
+            Observed::Energy => Measure::EnergyJ,
+        };
+        let mut obs = Observation::new(at, measure, o.value.si);
+        obs.sigma = o.value.sigma;
+        observations.push(obs);
+        labels.push(Label {
+            observed: o.observed,
+            at: o.at,
+            zero: false,
+            source: o.source.clone(),
+        });
+    }
+
+    let cross = values[Quantity::CrosswindMps as usize];
+    let tail = values[Quantity::TailwindMps as usize];
+    Ok(Built {
+        drag,
+        given: given_list,
+        unknowns,
+        observations,
+        labels,
+        mass_kg: spec.given.get(&Key::Mass).map(|e| e.number().si),
+        notes,
+        values,
+        wind: vec![WindSegment {
+            until_m: 1e9,
+            tail_mps: tail,
+            up_mps: 0.0,
+            right_mps: cross,
+        }],
+        step_m: spec.given.get(&Key::Step).map(|e| e.number().si),
+        max_time_s: spec.given.get(&Key::MaxTime).map(|e| e.number().si),
+    })
+}
+
+impl Built {
+    /// The problem for the solver.
+    pub fn problem(&self) -> Problem<'_, f64> {
+        let v = |q: Quantity| self.values[q as usize];
+        let table = match self.drag {
+            DragModel::G1 => &G1,
+            DragModel::G7 => &G7,
+        };
+        let weather = Weather {
+            station_pressure_pa: v(Quantity::StationPressurePa),
+            temperature_k: v(Quantity::TemperatureK),
+            humidity: v(Quantity::Humidity),
+        };
+        // The atmosphere is worked out from the weather; this one is only a
+        // placeholder that the problem replaces.
+        let placeholder = backsight_core::Atmosphere::icao(0.0).expect("sea level is valid");
+        let bc = BallisticCoefficient::from_kg_m2(v(Quantity::BallisticCoefficientKgM2));
+        let mut shot = Shot::new(
+            Drag::table(table, bc),
+            v(Quantity::MuzzleVelocityMps),
+            placeholder,
+        );
+        shot.wind = &self.wind;
+        shot.sight_height_m = v(Quantity::SightHeightM);
+        shot.look_angle_rad = v(Quantity::LookAngleRad);
+        shot.elevation_rad = v(Quantity::ElevationRad);
+        shot.azimuth_rad = v(Quantity::AzimuthRad);
+        if let Some(s) = self.step_m {
+            shot.step_m = s;
+        }
+        if let Some(t) = self.max_time_s {
+            shot.max_time_s = t;
+        }
+        let mut p = Problem::new(shot);
+        p.weather = Some(weather);
+        p.unknowns = &self.unknowns;
+        p.observations = &self.observations;
+        p.mass_kg = self.mass_kg;
+        p
+    }
+
+    /// Whether unknown `i` is a free quantity rather than a prior.
+    pub fn is_open(&self, i: usize) -> bool {
+        self.unknowns[i].prior.is_none()
+    }
+}
