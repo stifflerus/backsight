@@ -427,6 +427,25 @@ fn dope_far_out_still_answers() {
 }
 
 #[test]
+fn dope_beyond_reach_has_no_moa_figure() {
+    let r = std_run("dope-beyond", "dope", &["--at", "1e6yd"]).ok();
+    assert!(r.out.lines().any(|l| l == "1000000 yd"), "{}", r.out);
+    for way in ["up", "right"] {
+        let line = r
+            .out
+            .lines()
+            .find(|l| l.trim_start().starts_with(way))
+            .unwrap();
+        assert!(line.trim_end().ends_with("none"), "{line}");
+        assert!(!line.contains("moa"), "{line}");
+    }
+    // Within reach, the moa figure is still there.
+    std_run("dope-within", "dope", &["--at", "650yd"])
+        .ok()
+        .line("up", "moa");
+}
+
+#[test]
 fn moving_the_zero_far_lobs_the_bullet() {
     let r = std_run("move-far", "zero", &["--move", "5000yd"]).ok();
     r.line("Moved to 5000 yd", "dial up")
