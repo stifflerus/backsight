@@ -189,17 +189,16 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
         return match dim {
             Dim::Bc => Ok(None),
             // A bare 1 could be 1 % or all of it: never guess.
-            Dim::Fraction => {
-                let n = number_and_unit(whole).map_or(0.0, |(n, _)| n);
-                let hint = if n.abs() <= 1.0 {
-                    format!("it could mean {}% or {}%", plain(n), plain(n * 100.0))
-                } else {
-                    format!("did you mean {}%?", plain(n))
-                };
-                Err(format!(
-                    "\"{whole}\" has no unit: give it as a percentage, like 50% ({hint})"
-                ))
-            }
+            // A bare humidity is a fraction, 0.78 for 78%. A bare number
+            // above 1 is surely a percentage missing its sign: say so.
+            Dim::Fraction => match number_and_unit(whole) {
+                Ok((n, _)) if n > 1.0 => Err(format!(
+                    "\"{whole}\": a bare humidity is a fraction from 0 to 1; \
+                     did you mean {}%?",
+                    plain(n)
+                )),
+                _ => Ok(None),
+            },
             _ => Err(format!(
                 "\"{whole}\" has no unit: a {} needs one ({})",
                 dim.name(),
@@ -444,18 +443,27 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_humidity_is_refused() {
-        for (bare, hint) in [
-            ("1", "it could mean 1% or 100%"),
-            ("0.5", "it could mean 0.5% or 50%"),
-            ("50", "did you mean 50%?"),
-        ] {
-            let e = parse(bare, Dim::Fraction).unwrap_err();
-            assert!(e.contains("has no unit") && e.contains("like 50%"), "{e}");
-            assert!(e.contains(hint), "{e}");
-        }
-        close(parse("50%", Dim::Fraction).unwrap().si, 0.5);
-        close(parse("1%", Dim::Fraction).unwrap().si, 0.01);
+    fn a_bare_humidity_is_a_fraction_up_to_1() {
+        // 0.78 and 78% are the same.
+        close(parse("0.78", Dim::Fraction).unwrap().si, 0.78);
+        close(parse("78%", Dim::Fraction).unwrap().si, 0.78);
+        close(parse("1", Dim::Fraction).unwrap().si, 1.0);
+        close(parse("0", Dim::Fraction).unwrap().si, 0.0);
+        close(
+            parse("0.5+-0.05", Dim::Fraction).unwrap().sigma.unwrap(),
+            0.05,
+        );
+        // Above 1, a missing % sign is the likely mistake.
+        let e = parse("50", Dim::Fraction).unwrap_err();
+        assert_eq!(
+            e,
+            "\"50\": a bare humidity is a fraction from 0 to 1; did you mean 50%?"
+        );
+        assert!(
+            parse("1.5", Dim::Fraction)
+                .unwrap_err()
+                .contains("did you mean 1.5%?")
+        );
         close(parse("50%+-5", Dim::Fraction).unwrap().sigma.unwrap(), 0.05);
     }
 
