@@ -395,3 +395,47 @@ fn predictions_past_the_end_are_not_reached() {
         );
     }
 }
+
+#[test]
+fn tight_data_that_cannot_all_be_true_is_inconsistent_not_unsettled() {
+    // The same speed, to a thousandth of a foot per second, from 10 to 220 yd:
+    // no bullet holds its speed like that, so no fit can come close.
+    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    for i in 1..=22 {
+        obs.push(
+            Observation::new(
+                Event::Distance(units::yards(10.0 * i as f64)),
+                Measure::SpeedMps,
+                units::feet_per_second(2600.0),
+            )
+            .with_sigma(units::feet_per_second(0.001)),
+        );
+    }
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    let mut p = Problem::new(zeroed());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Inconsistent);
+    // The worst misfit is an end of the run, by far more than INCONSISTENT_SIGMAS.
+    let worst = sol.worst().unwrap();
+    assert!(
+        matches!(worst.constraint, Constraint::Observation(1 | 22)),
+        "{:?}",
+        worst.constraint
+    );
+    assert!(worst.normalized().abs() > 1e4, "{}", worst.normalized());
+    // The fitted velocity matches the middle of the run, near 2600 fps there.
+    let mid = sol
+        .predict(Event::Distance(units::yards(115.0)), Measure::SpeedMps)
+        .unwrap()
+        .value;
+    close(
+        mid,
+        units::feet_per_second(2600.0),
+        units::feet_per_second(5.0),
+    );
+}
