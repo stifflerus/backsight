@@ -387,6 +387,24 @@ fn estimate_columns_line_up_whatever_the_unit() {
 }
 
 #[test]
+fn a_mach_answer_keeps_its_uncertainty_in_line() {
+    // A Mach number has no unit, but its ± still sits in the ± column.
+    let r = std_run(
+        "mach-align",
+        "solve",
+        &["--ask", "mach at 600yd", "--ask", "time s at 100yd"],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.starts_with("    mach at") || l.starts_with("    time at"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", r.out);
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+}
+
+#[test]
 fn range_table_values_line_up_when_the_uncertainty_grows() {
     // ±8.4 then ±12.6: the values and the ± still keep their columns.
     let r = std_run(
