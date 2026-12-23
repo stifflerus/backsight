@@ -35,6 +35,33 @@ impl Dim {
         }
     }
 
+    /// The name with "a" or "an" before it.
+    pub fn a_name(self) -> String {
+        let name = self.name();
+        let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {name}")
+    }
+
+    /// A value of this dimension, as it is written: for examples in hints.
+    pub fn sample(self) -> &'static str {
+        match self {
+            Dim::Length => "100yd",
+            Dim::Speed => "2710fps",
+            Dim::Angle => "1.5mil",
+            Dim::Temperature => "59F",
+            Dim::Pressure => "29.92inHg",
+            Dim::Mass => "140gr",
+            Dim::Bc => "0.315lb/in2",
+            Dim::Fraction => "50%",
+            Dim::Time => "30s",
+            Dim::Energy => "1500ft-lb",
+        }
+    }
+
     /// Units to suggest when one is missing.
     fn example(self) -> &'static str {
         match self {
@@ -200,8 +227,8 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
                 _ => Ok(None),
             },
             _ => Err(format!(
-                "\"{whole}\" has no unit: a {} needs one ({})",
-                dim.name(),
+                "\"{whole}\" has no unit: {} needs one ({})",
+                dim.a_name(),
                 dim.example()
             )),
         };
@@ -209,14 +236,33 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
     match find(unit_text) {
         Some(u) if u.dim == dim => Ok(Some(u)),
         Some(u) => Err(format!(
-            "\"{whole}\": {unit_text} is a {}, but a {} is needed ({})",
-            u.dim.name(),
-            dim.name(),
+            "\"{whole}\": {unit_text} is {}, but {} is needed ({})",
+            u.dim.a_name(),
+            dim.a_name(),
             dim.example()
         )),
         None => Err(format!(
-            "\"{whole}\": unknown unit \"{unit_text}\" (for a {}, try {})",
-            dim.name(),
+            "\"{whole}\": unknown unit \"{unit_text}\" (for {}, try {})",
+            dim.a_name(),
+            dim.example()
+        )),
+    }
+}
+
+/// Checks that a unit on its own, such as the unit of a question, measures
+/// `dim`.
+pub fn check_unit(unit_text: &str, dim: Dim) -> Result<(), String> {
+    match find(unit_text) {
+        Some(u) if u.dim == dim => Ok(()),
+        Some(u) => Err(format!(
+            "{unit_text} is {}, but {} is needed ({})",
+            u.dim.a_name(),
+            dim.a_name(),
+            dim.example()
+        )),
+        None => Err(format!(
+            "unknown unit \"{unit_text}\" (for {}, try {})",
+            dim.a_name(),
             dim.example()
         )),
     }
@@ -359,9 +405,12 @@ pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), S
             "--range \"{range}\": give the step on its own, like --range 100yd..1000yd --step 100yd"
         ));
     }
-    let (start, end) = range
-        .split_once("..")
-        .ok_or_else(|| format!("--range \"{range}\": write a range like 100yd..1000yd"))?;
+    let malformed = || format!("--range \"{range}\": write a range like 100yd..1000yd");
+    let (start, end) = range.split_once("..").ok_or_else(malformed)?;
+    // "100...300yd" would otherwise read as 100 to .300 yd.
+    if end.trim_start().starts_with('.') || end.contains("..") {
+        return Err(malformed());
+    }
     let mut parts = vec![start, end];
     parts.extend(step);
     let mut shared = None;
@@ -384,10 +433,18 @@ pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), S
         None if b > a => (b - a) / 10.0,
         None => 1.0,
     };
-    if !(s > 0.0 && a >= 0.0 && b >= a) {
+    if a < 0.0 {
         return Err(format!(
-            "--range \"{range}\": the range must run upward from zero or more, with a step above zero"
+            "--range \"{range}\": the range cannot start behind the muzzle"
         ));
+    }
+    if b < a {
+        return Err(format!(
+            "--range \"{range}\": the range must run upward, like 100yd..1000yd"
+        ));
+    }
+    if s <= 0.0 {
+        return Err(format!("--range \"{range}\": the step must be above zero"));
     }
     Ok((a, b, s))
 }
@@ -501,5 +558,46 @@ mod tests {
         );
         let (d, _) = parse_any("1.2 s", &[Dim::Length, Dim::Time]).unwrap();
         assert_eq!(d, Dim::Time);
+    }
+
+    #[test]
+    fn words_and_hints_read_properly() {
+        assert_eq!(Dim::Angle.a_name(), "an angle");
+        assert_eq!(Dim::Energy.a_name(), "an energy");
+        assert_eq!(Dim::Length.a_name(), "a length");
+        let e = parse("1mil", Dim::Length).unwrap_err();
+        assert!(e.contains("mil is an angle, but a length is needed"), "{e}");
+        let e = parse("1", Dim::Energy).unwrap_err();
+        assert!(e.contains("an energy needs one"), "{e}");
+        assert_eq!(
+            check_unit("mil", Dim::Length).unwrap_err(),
+            "mil is an angle, but a length is needed (yd, m, in, cm)"
+        );
+        assert!(check_unit("YD", Dim::Length).is_ok());
+        // Samples are written without a space and parse as their dimension.
+        for dim in [
+            Dim::Length,
+            Dim::Speed,
+            Dim::Angle,
+            Dim::Temperature,
+            Dim::Pressure,
+        ] {
+            assert!(!dim.sample().contains(' '));
+            assert!(parse(dim.sample(), dim).is_ok(), "{}", dim.sample());
+        }
+    }
+
+    #[test]
+    fn range_mistakes_say_what_is_wrong() {
+        let e = parse_range("100...300yd", None).unwrap_err();
+        assert!(e.contains("write a range like"), "{e}");
+        let e = parse_range("100..200..300yd", None).unwrap_err();
+        assert!(e.contains("write a range like"), "{e}");
+        let e = parse_range("-100..300yd", None).unwrap_err();
+        assert!(e.contains("cannot start behind the muzzle"), "{e}");
+        let e = parse_range("300..100yd", None).unwrap_err();
+        assert!(e.contains("must run upward"), "{e}");
+        // A decimal end is still fine.
+        close(parse_range("0..0.5yd", None).unwrap().1, 0.4572);
     }
 }

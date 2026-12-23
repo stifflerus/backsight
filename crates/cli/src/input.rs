@@ -138,6 +138,15 @@ impl Key {
         }
     }
 
+    /// A value for it, as written: for examples in hints.
+    pub fn sample(self) -> &'static str {
+        match self.kind() {
+            Kind::Number(dim) => dim.sample(),
+            Kind::Drag => "G7",
+            Kind::Direction => "3 o'clock",
+        }
+    }
+
     /// Whether the solver can find it: only those can be `--free`.
     fn solvable(self) -> bool {
         !matches!(
@@ -212,7 +221,9 @@ impl Observed {
     }
 
     pub fn from_name(name: &str) -> Option<Observed> {
-        OBSERVED.into_iter().find(|o| o.name() == name)
+        OBSERVED
+            .into_iter()
+            .find(|o| o.name().eq_ignore_ascii_case(name))
     }
 
     pub fn dim(self) -> Dim {
@@ -265,7 +276,7 @@ pub enum At {
 
 /// What `at` accepts besides a distance or a time.
 pub const AT_NAMES: &str = "a distance, a time, highest, apex, near zero, far zero, \
-                            transonic, subsonic, mach 1.5, rising to -4 in, falling to -4 in";
+                            transonic, subsonic, mach 1.5, rising to -4in, falling to -4in";
 
 impl At {
     /// Reads a point on the trajectory: `"600 yd"`, `"0.8 s"`, `"far zero"`,
@@ -601,8 +612,9 @@ fn read_contents(
         let source = at_line(v);
         let text = value_text(v.get_ref()).ok_or_else(|| {
             format!(
-                "{source}: {} should be a string like \"100 yd\"",
-                key.path()
+                "{source}: {} should be a string like \"{}\"",
+                key.path(),
+                key.sample()
             )
         })?;
         let value =
@@ -619,7 +631,7 @@ fn read_contents(
     for block in file.observe.iter().flatten() {
         let source = at_line(&block.at);
         let at_text = value_text(block.at.get_ref())
-            .ok_or_else(|| format!("{source}: observe.at should be a string like \"600 yd\""))?;
+            .ok_or_else(|| format!("{source}: observe.at should be a string like \"600yd\""))?;
         let at = At::parse(&at_text).map_err(|e| format!("{source}: observe.at: {e}"))?;
         let measures = [
             (Observed::Elevation, &block.elevation),
@@ -676,10 +688,10 @@ pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, St
     let usage = || {
         format!(
             "\"{text}\": write an observation as MEASURE VALUE at WHERE, like \
-             \"elevation 3.9 mil at 600 yd\""
+             \"elevation 3.9mil at 600yd\""
         )
     };
-    let (what, at) = text.split_once(" at ").ok_or_else(usage)?;
+    let (what, at) = split_at_word(text).ok_or_else(usage)?;
     let (name, value) = what
         .trim()
         .split_once(char::is_whitespace)
@@ -705,10 +717,13 @@ pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, St
 /// Reads a problem file, or a preset if `name` starts with `@`.
 fn read(name: &str) -> Result<Contents, String> {
     if let Some(preset) = name.strip_prefix('@') {
-        let p = PRESETS.iter().find(|p| p.name == preset).ok_or_else(|| {
-            let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
-            format!("unknown preset @{preset} (there are {})", names.join(", "))
-        })?;
+        let p = PRESETS
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(preset))
+            .ok_or_else(|| {
+                let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
+                format!("unknown preset @{preset} (there are {})", names.join(", "))
+            })?;
         let name = p.name;
         return read_contents(
             &p.contents(),
@@ -833,7 +848,7 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
     let mut overridden = Vec::new();
     for item in set {
         let (path, text) = item.split_once('=').ok_or_else(|| {
-            format!("--set {item}: write it as key=value, like load.bc=\"0.3 lb/in2\"")
+            format!("--set {item}: write it as key=value, like load.bc=0.3lb/in2")
         })?;
         let path = path.trim();
         let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
@@ -865,6 +880,7 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         );
     }
 
+    let mut freed = Vec::new();
     for path in free {
         let path = path.trim();
         let keys: Vec<Key> = match path {
@@ -873,6 +889,14 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
                 Key::WindFrom,
                 Key::WindFromRight,
                 Key::WindHead,
+            ],
+            // Every part of the weather the solver can find; not the altitude,
+            // which only places a sea-level pressure.
+            "weather" => vec![
+                Key::Temperature,
+                Key::StationPressure,
+                Key::SeaLevelPressure,
+                Key::Humidity,
             ],
             "weather.pressure" => vec![Key::StationPressure, Key::SeaLevelPressure],
             _ => {
@@ -898,6 +922,7 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         if keys.iter().any(|k| overridden.contains(k)) {
             return Err(format!("{path} is both --set and --free"));
         }
+        freed.extend(keys.iter().copied());
         let mut removed = false;
         for k in keys {
             if let Some(old) = spec.given.remove(&k) {
@@ -923,6 +948,9 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
                 let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
                 if overridden.contains(&key) {
                     return Err(format!("{path} is both --set and --drop"));
+                }
+                if freed.contains(&key) {
+                    return Err(format!("{path} is both --free and --drop"));
                 }
                 match spec.given.remove(&key) {
                     Some(old) => spec
@@ -957,6 +985,12 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
 
 fn path_and_value(key: Key, text: &str) -> String {
     format!("{} = \"{}\"", key.path(), text.trim())
+}
+
+/// Splits `"WHAT at WHERE"` at the word "at", in any case.
+pub fn split_at_word(text: &str) -> Option<(&str, &str)> {
+    let i = text.to_ascii_lowercase().find(" at ")?;
+    Some((&text[..i], &text[i + 4..]))
 }
 
 fn unknown_key(path: &str) -> String {
@@ -1067,5 +1101,58 @@ mod tests {
                 .iter()
                 .all(|e| e.source == Source::Preset("std"))
         );
+    }
+
+    fn with(files: &[&str], set: &[&str], free: &[&str], drop: &[&str]) -> Result<Spec, String> {
+        let names: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        gather(
+            &names,
+            &Changes {
+                set: list(set),
+                free: list(free),
+                drop: list(drop),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn groups_cases_and_clashes() {
+        // Presets ignore case, as units do.
+        assert!(read("@STD").is_ok() && read("@Icao").is_ok());
+        // --free weather frees every part of it the solver can find.
+        let spec = with(&["@std"], &[], &["weather"], &[]).unwrap();
+        for key in [Key::Temperature, Key::StationPressure, Key::Humidity] {
+            assert!(!spec.given.contains_key(&key), "{key:?}");
+        }
+        // Freeing and dropping the same key clash, as setting and dropping do.
+        let e = with(
+            &["@std"],
+            &[],
+            &["weather.temperature"],
+            &["weather.temperature"],
+        );
+        assert_eq!(
+            e.unwrap_err(),
+            "weather.temperature is both --free and --drop"
+        );
+        let e = with(&["@std"], &[], &["weather"], &["weather.humidity"]);
+        assert_eq!(e.unwrap_err(), "weather.humidity is both --free and --drop");
+        // "at" in any case, but not inside a word.
+        assert_eq!(
+            split_at_word("DISTANCE YD AT FAR ZERO"),
+            Some(("DISTANCE YD", "FAR ZERO"))
+        );
+        assert_eq!(
+            split_at_word("height at at highest"),
+            Some(("height", "at highest"))
+        );
+        assert_eq!(split_at_word("velocity attack"), None);
+        // Hints use the no-space style.
+        let e = with(&[], &["load.bc"], &[], &[]).unwrap_err();
+        assert!(e.ends_with("like load.bc=0.3lb/in2"), "{e}");
+        assert!(AT_NAMES.ends_with("rising to -4in, falling to -4in"));
+        assert_eq!(Key::Drag.sample(), "G7");
     }
 }

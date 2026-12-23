@@ -40,10 +40,10 @@ impl Ask {
         let usage = || {
             format!(
                 "--ask \"{text}\": write a question as MEASURE [UNIT] at WHERE, like \
-                 \"distance yd at far zero\" or \"elevation moa at 600 yd\""
+                 \"distance yd at far zero\" or \"elevation moa at 600yd\""
             )
         };
-        let (what, at) = text.split_once(" at ").ok_or_else(usage)?;
+        let (what, at) = crate::input::split_at_word(text).ok_or_else(usage)?;
         let mut words = what.split_whitespace();
         let name = words.next().ok_or_else(usage)?.to_lowercase();
         let unit = words.next();
@@ -70,9 +70,9 @@ impl Ask {
             }
             (Asked::Measure(o), None) => system.observed_unit(o).0.to_string(),
             (Asked::Measure(o), Some(u)) => {
-                units::parse(&format!("1 {u}"), o.dim())
-                    .map_err(|e| format!("--ask \"{text}\": {e}"))?;
-                u.to_string()
+                units::check_unit(u, o.dim()).map_err(|e| format!("--ask \"{text}\": {e}"))?;
+                // Shown by its usual name, however it was written: "YD" is "yd".
+                units::unit_of(&format!("1{u}")).unwrap_or(u).to_string()
             }
         };
         let at = At::parse(at).map_err(|e| format!("--ask \"{text}\": {e}"))?;

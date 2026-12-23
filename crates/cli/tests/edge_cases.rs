@@ -218,10 +218,27 @@ fn malformed_ranges_are_refused() {
         ("500..100yd", "must run upward"),
         ("100yd", "write a range like"),
         ("0..1s", "a length is needed"),
-        ("-100..300yd", "must run upward"),
+        ("-100..300yd", "cannot start behind the muzzle"),
+        ("100...300yd", "write a range like"),
     ] {
         std_run("bad-range", "table", &[&format!("--range={range}")]).fails_with(error);
     }
+    // A range starting with a minus is still a value, not an option.
+    std_run("bad-range", "table", &["--range", "-100..300yd"])
+        .fails_with("cannot start behind the muzzle");
+}
+
+#[test]
+fn names_and_words_ignore_case() {
+    std_run("case", "check", &[]).ok();
+    let d = dir("case", &[]);
+    run_in(&d, &["check", "tikka.toml", "eldm-140.toml", "@STD"]).ok();
+    std_run("case", "solve", &["--ask", "DISTANCE YD AT FAR ZERO"])
+        .ok()
+        .line("distance at the far zero", "yd");
+    std_run("case", "solve", &["--observe", "VELOCITY 2600FPS AT 100YD"]).ok();
+    std_run("case", "solve", &["--ask", "distance mil at far zero"])
+        .fails_with("mil is an angle, but a length is needed");
 }
 
 #[test]

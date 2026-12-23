@@ -102,7 +102,7 @@ struct TableArgs {
     #[command(flatten)]
     inputs: Inputs,
     /// Distances, e.g. --range 100yd..1000yd [default: 100 to 1000, in yd or m]
-    #[arg(long, value_name = "START..END")]
+    #[arg(long, value_name = "START..END", allow_hyphen_values = true)]
     range: Option<String>,
     /// Distance between rows, e.g. --step 50yd [default: 100 yd or m, or a tenth of --range]
     #[arg(long, value_name = "DISTANCE")]

@@ -35,7 +35,7 @@ Options for every command but `presets`:
 | Option | Meaning |
 |---|---|
 | `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
-| `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind. |
+| `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind, and `--free weather` the temperature, pressure and humidity. |
 | `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
 | `--units imperial\|metric` | Units for results (default imperial). |
