@@ -187,7 +187,19 @@ pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
 fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Unit>, String> {
     if unit_text.is_empty() {
         return match dim {
-            Dim::Bc | Dim::Fraction => Ok(None),
+            Dim::Bc => Ok(None),
+            // A bare 1 could be 1 % or all of it: never guess.
+            Dim::Fraction => {
+                let n = number_and_unit(whole).map_or(0.0, |(n, _)| n);
+                let hint = if n.abs() <= 1.0 {
+                    format!("it could mean {}% or {}%", plain(n), plain(n * 100.0))
+                } else {
+                    format!("did you mean {}%?", plain(n))
+                };
+                Err(format!(
+                    "\"{whole}\" has no unit: give it as a percentage, like 50% ({hint})"
+                ))
+            }
             _ => Err(format!(
                 "\"{whole}\" has no unit: a {} needs one ({})",
                 dim.name(),
@@ -429,6 +441,22 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown unit")
         );
+    }
+
+    #[test]
+    fn a_bare_humidity_is_refused() {
+        for (bare, hint) in [
+            ("1", "it could mean 1% or 100%"),
+            ("0.5", "it could mean 0.5% or 50%"),
+            ("50", "did you mean 50%?"),
+        ] {
+            let e = parse(bare, Dim::Fraction).unwrap_err();
+            assert!(e.contains("has no unit") && e.contains("like 50%"), "{e}");
+            assert!(e.contains(hint), "{e}");
+        }
+        close(parse("50%", Dim::Fraction).unwrap().si, 0.5);
+        close(parse("1%", Dim::Fraction).unwrap().si, 0.01);
+        close(parse("50%+-5", Dim::Fraction).unwrap().sigma.unwrap(), 0.05);
     }
 
     #[test]
