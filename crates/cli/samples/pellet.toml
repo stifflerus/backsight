@@ -1,0 +1,6 @@
+# A load: 6.5 Creedmoor, 140 gr ELD-M.
+[load]
+drag     = "G1"
+bc       = "0.024"            # lb/in², as published
+mass     = "14.3gr"
+velocity = "800fps+-15"   # last season's chronograph average
