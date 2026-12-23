@@ -670,26 +670,12 @@ pub fn default_columns(system: System, has_mass: bool) -> Vec<Column> {
         .collect()
 }
 
-/// The range table, as text or CSV.
-/// The most rows a table will print.
-pub const MAX_ROWS: usize = 10_001;
-
-/// How many rows a table over `range` (start, end and step, in metres) has,
-/// or why it is refused for having too many.
-pub fn table_rows(system: System, range: (f64, f64, f64)) -> Result<usize, String> {
+/// How many rows a table over `range` (start, end and step, in metres) has.
+/// There is no limit: a table as long as the range and step ask for is
+/// printed in full.
+pub fn table_rows(range: (f64, f64, f64)) -> usize {
     let (start, end, step) = range;
-    let rows = ((end - start) / step + 1e-6).floor() + 1.0;
-    if rows > MAX_ROWS as f64 {
-        let unit = system.distance();
-        let least = to_unit((end - start) / (MAX_ROWS - 1) as f64, unit);
-        return Err(format!(
-            "this range and step need {} rows, more than the limit of {MAX_ROWS}; \
-             give a --step of at least {}{unit} or a shorter --range",
-            plain(rows),
-            plain(least * 1.000_001)
-        ));
-    }
-    Ok(rows as usize)
+    ((end - start) / step + 1e-6).floor() as usize + 1
 }
 
 /// Decimals for the distance column, so that rows `step` apart (in the unit
@@ -719,7 +705,7 @@ pub fn table(
     let shot = s.shot().map_err(error)?;
     let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut distances = Vec::new();
-    for i in 0..table_rows(system, range)? {
+    for i in 0..table_rows(range) {
         let d = start + step * i as f64;
         let mut row = Vec::new();
         for c in columns {
@@ -860,21 +846,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tables_too_long_are_refused() {
+    fn tables_have_every_row_asked_for() {
         let yd = 0.9144;
-        let rows = |a: f64, b: f64, s: f64| table_rows(System::Imperial, (a * yd, b * yd, s * yd));
-        assert_eq!(rows(100.0, 1000.0, 100.0), Ok(10));
-        assert_eq!(rows(0.0, 0.0, 1.0), Ok(1));
-        assert_eq!(rows(0.0, 100.0, 0.01), Ok(MAX_ROWS));
-        // 0..100 yd every millimetre is 91,441 rows.
-        let e = table_rows(System::Imperial, (0.0, 100.0 * yd, 0.001)).unwrap_err();
-        assert!(e.contains("91441 rows") && e.contains("10001"), "{e}");
-        assert!(e.contains("--step of at least 0.01yd"), "{e}");
-        let e = table_rows(System::Metric, (0.0, 1000.0, 0.01)).unwrap_err();
-        assert!(
-            e.contains("100001 rows") && e.contains("at least 0.1m"),
-            "{e}"
-        );
+        let rows = |a: f64, b: f64, s: f64| table_rows((a * yd, b * yd, s * yd));
+        assert_eq!(rows(100.0, 1000.0, 100.0), 10);
+        assert_eq!(rows(0.0, 0.0, 1.0), 1);
+        assert_eq!(rows(0.0, 100.0, 0.01), 10_001);
+        // Past the old limit of 10,001 rows: 0..100 yd every millimetre.
+        assert_eq!(table_rows((0.0, 100.0 * yd, 0.001)), 91_441);
+        assert_eq!(table_rows((0.0, 1000.0, 0.01)), 100_001);
     }
 
     #[test]
