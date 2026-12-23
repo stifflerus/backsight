@@ -337,7 +337,7 @@ fn dope_columns_line_up_across_blocks() {
         assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
     };
     same(&|l| column(l, '±'));
-    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    same(&|l| l.find(" mil").map(|i| l[..i].chars().count()));
     // Each value's last digit is in one column.
     same(&|l| {
         let label = l.split_whitespace().next()?;
@@ -438,7 +438,7 @@ fn moving_the_zero_far_lobs_the_bullet() {
 fn moving_the_zero_to_where_it_is_dials_nothing() {
     let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
     let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
-    assert!(line.contains(" 0.00 mil"), "{line}");
+    assert!(line.contains(" 0.0 moa"), "{line}");
 }
 
 #[test]

@@ -7,29 +7,71 @@ use backsight_core::{Analysis, Error, Event, Measure, Quantity, Solution, Status
 use clap::ValueEnum;
 use std::fmt::Write;
 
-/// Which units to show results in.
+/// The family of units for results, as `--units` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum System {
+pub enum Units {
     Imperial,
     Metric,
 }
 
-impl System {
-    pub fn distance(self) -> &'static str {
+/// The unit for angles to dial, as `--angle` gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Angle {
+    Moa,
+    Mil,
+}
+
+impl Angle {
+    /// The unit, as written in values and `--ask`.
+    pub fn unit(self) -> &'static str {
         match self {
-            System::Imperial => "yd",
-            System::Metric => "m",
+            Angle::Moa => "moa",
+            Angle::Mil => "mil",
+        }
+    }
+
+    /// The other one, shown beside it where both help.
+    pub fn other(self) -> Angle {
+        match self {
+            Angle::Moa => Angle::Mil,
+            Angle::Mil => Angle::Moa,
+        }
+    }
+}
+
+/// Which units to show results in. Angles follow the family unless chosen:
+/// shooters working in yards and inches mostly dial moa, and those working
+/// in metres and centimetres mostly dial mil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct System {
+    pub units: Units,
+    pub angle: Angle,
+}
+
+impl System {
+    pub fn new(units: Units, angle: Option<Angle>) -> System {
+        let angle = angle.unwrap_or(match units {
+            Units::Imperial => Angle::Moa,
+            Units::Metric => Angle::Mil,
+        });
+        System { units, angle }
+    }
+
+    pub fn distance(self) -> &'static str {
+        match self.units {
+            Units::Imperial => "yd",
+            Units::Metric => "m",
         }
     }
 
     /// Unit and decimals for a quantity.
     fn unit(self, q: Quantity) -> (&'static str, usize) {
-        let imperial = self == System::Imperial;
+        let imperial = self.units == Units::Imperial;
         match q {
             Quantity::MuzzleVelocityMps if imperial => ("fps", 0),
             Quantity::MuzzleVelocityMps => ("m/s", 1),
             Quantity::BallisticCoefficientKgM2 => ("lb/in2", 3),
-            Quantity::ElevationRad | Quantity::AzimuthRad => ("mil", 2),
+            Quantity::ElevationRad | Quantity::AzimuthRad => self.angle_unit(),
             Quantity::SightHeightM if imperial => ("in", 2),
             Quantity::SightHeightM => ("mm", 1),
             Quantity::LookAngleRad => ("deg", 1),
@@ -45,9 +87,9 @@ impl System {
     }
 
     pub fn observed_unit(self, o: Observed) -> (&'static str, usize) {
-        let imperial = self == System::Imperial;
+        let imperial = self.units == Units::Imperial;
         match o {
-            Observed::Elevation | Observed::Windage => ("mil", 2),
+            Observed::Elevation | Observed::Windage => self.angle_unit(),
             Observed::Height | Observed::Right if imperial => ("in", 1),
             Observed::Height | Observed::Right => ("cm", 1),
             Observed::Velocity if imperial => ("fps", 0),
@@ -59,11 +101,17 @@ impl System {
         }
     }
 
+    /// Unit and decimals for an angle to dial.
+    fn angle_unit(self) -> (&'static str, usize) {
+        let unit = self.angle.unit();
+        (unit, places(unit))
+    }
+
     /// The unit for small heights, such as a vital zone.
     pub fn small_length(self) -> &'static str {
-        match self {
-            System::Imperial => "in",
-            System::Metric => "cm",
+        match self.units {
+            Units::Imperial => "in",
+            Units::Metric => "cm",
         }
     }
 }

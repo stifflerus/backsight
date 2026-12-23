@@ -71,6 +71,8 @@ fn table_matches_the_core_library() {
             "200..1000yd",
             "--step",
             "400yd",
+            "--angle",
+            "mil",
         ],
     );
     assert!(r.ok, "{}", r.err);
@@ -492,7 +494,14 @@ fn zero_crossings_match_the_core_library() {
     assert!(number_after(moved, "far zero") == 200.0, "{moved}");
     // The 100 yd zero barely clears the line of sight, and says so.
     assert!(r.out.contains("may not exist"), "{}", r.out);
+    assert!(r.out.contains("dial up 1.6 moa"), "{}", r.out);
+    assert!(r.out.contains("(0.47 mil)"), "{}", r.out);
+    let r = run(
+        &d,
+        &args(&["zero"], &["--move", "200 yd", "--units", "metric"]),
+    );
     assert!(r.out.contains("dial up 0.47 mil"), "{}", r.out);
+    assert!(r.out.contains("(1.6 moa)"), "{}", r.out);
 }
 
 #[test]
@@ -539,7 +548,7 @@ fn every_recipe_explains_itself() {
     let d = dir("explain", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
     for (head, tail) in [
         (vec!["dope"], vec!["--at", "650 yd"]),
-        (vec!["zero"], vec!["--move", "200 yd"]),
+        (vec!["zero"], vec!["--move", "200 yd", "--angle", "mil"]),
         (vec!["events"], vec![]),
         (
             vec!["fit", "velocity"],
@@ -561,13 +570,35 @@ fn every_recipe_explains_itself() {
 #[test]
 fn dope_matches_the_core_library() {
     let d = dir("dope", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
-    let r = run(&d, &args(&["dope"], &["--at", "650 yd", "--at", "1000 yd"]));
-    assert!(r.ok, "{}", r.err);
     let t = truth();
-    for (yards, block) in [(650.0, "650 yd"), (1000.0, "1000 yd")] {
-        let at = &r.out[r.out.find(&format!("\n{block}\n")).unwrap() + 1..];
-        let up = number_after(at, "up");
-        assert!((up - drop_mil(&t, yards)).abs() < 0.006, "{up} at {yards}");
+    let moa_per_mil = 10.8 / std::f64::consts::PI;
+    // Angles follow --units (moa with imperial, mil with metric) unless
+    // --angle says otherwise.
+    for (extra, scale, tolerance, unit) in [
+        (&[][..], moa_per_mil, 0.051, "moa"),
+        (&["--units", "metric"][..], 1.0, 0.006, "mil"),
+        (&["--angle", "mil"][..], 1.0, 0.006, "mil"),
+        (
+            &["--units", "metric", "--angle", "moa"][..],
+            moa_per_mil,
+            0.051,
+            "moa",
+        ),
+    ] {
+        let at = [&["--at", "650 yd", "--at", "1000 yd"][..], extra].concat();
+        let r = run(&d, &args(&["dope"], &at));
+        assert!(r.ok, "{}", r.err);
+        for (yards, block) in [(650.0, "650 yd"), (1000.0, "1000 yd")] {
+            let at = &r.out[r.out.find(&format!("\n{block}\n")).unwrap() + 1..];
+            let up = number_after(at, "up");
+            let want = drop_mil(&t, yards) * scale;
+            assert!((up - want).abs() < tolerance, "{up} at {yards}\n{}", r.out);
+            let line = at
+                .lines()
+                .find(|l| l.trim_start().starts_with("up"))
+                .unwrap();
+            assert!(line.contains(&format!(" {unit} ")), "{line}");
+        }
     }
 }
 

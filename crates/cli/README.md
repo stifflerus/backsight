@@ -39,6 +39,7 @@ Options for every command but `presets`:
 | `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
 | `--units imperial\|metric` | Units for results (default imperial). |
+| `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters in each pair; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
 | `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an inconsistent or weakly determined fit, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
 
@@ -88,6 +89,12 @@ What to dial at 650 yd, with today's temperature instead of the preset's:
 backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
 ```
 
+Angles are in moa with imperial units and mil with metric; for a mil scope with yards, add `--angle mil`:
+
+```bash
+backsight dope tikka.toml eldm-140.toml @std --at 650yd --angle mil
+```
+
 Repeat `--at` for a block per distance, in the order given:
 
 ```bash
@@ -110,7 +117,7 @@ Zeroed at 100 yd (tikka.toml:4)
   uncertainty the bullet may only touch it, or not reach it, and where it
   crosses is not well defined. A farther zero gives clear crossings.
 
-Moved to 200 yd: dial up 0.47 mil  ±0.10   (1.6 moa)
+Moved to 200 yd: dial up 1.6 moa  ±0.3   (0.47 mil)
   near zero       37 yd  ±3
   far zero       200 yd  ±16
   highest point  120 yd  ±7    1.8 in above the line of sight
