@@ -17,6 +17,7 @@ mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use report::{Column, System};
+use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -239,15 +240,76 @@ fn run(cli: Cli) -> Result<String, String> {
     }
 }
 
+/// Writes the output. A reader that stops early, as `head` or a pager does,
+/// closes the pipe: that is not a failure, so the rest is quietly dropped.
+fn emit(to: &mut impl Write, out: &str) -> std::io::Result<()> {
+    match to.write_all(out.as_bytes()).and_then(|()| to.flush()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        done => done,
+    }
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(out) => {
-            print!("{out}");
-            ExitCode::SUCCESS
-        }
+        Ok(out) => match emit(&mut std::io::stdout().lock(), &out) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: writing the output: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes `room` bytes, then fails as a pipe or disk would.
+    struct Closes {
+        room: usize,
+        kind: ErrorKind,
+        got: Vec<u8>,
+    }
+
+    impl Write for Closes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.got.len() >= self.room {
+                return Err(self.kind.into());
+            }
+            let n = buf.len().min(self.room - self.got.len());
+            self.got.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error() {
+        let mut w = Closes {
+            room: 5,
+            kind: ErrorKind::BrokenPipe,
+            got: Vec::new(),
+        };
+        assert!(emit(&mut w, "100 yd\n200 yd\n").is_ok());
+        assert_eq!(w.got, b"100 y");
+        let mut w = Closes {
+            room: 5,
+            kind: ErrorKind::StorageFull,
+            got: Vec::new(),
+        };
+        assert_eq!(
+            emit(&mut w, "100 yd\n").unwrap_err().kind(),
+            ErrorKind::StorageFull
+        );
+        let mut all = Vec::new();
+        emit(&mut all, "100 yd\n").unwrap();
+        assert_eq!(all, b"100 yd\n");
     }
 }
