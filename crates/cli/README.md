@@ -150,17 +150,20 @@ backsight mpbr tikka.toml eldm-140.toml @std --vital 8in
 ```
 
 ```
-  zero at           266 yd  ±1     set your zero here
+  zero at           266 yd  ±1      set your zero here
   near zero          27 yd  ±0.1
-  highest point     149 yd  ±1     4 in above the line of sight
-  near limit     muzzle            the sight height, 1.9 in, is within 4 in
-  MPBR              313 yd  ±2     falls through -4 in
+  highest point     149 yd  ±1      4 in above the line of sight
+  near limit     muzzle             the sight height, 1.9 in, is within 4 in
+  at 100 yd         3.3 in  ±0.01   sight in here on a 100 yd range
+  MPBR              313 yd  ±2      falls through -4 in
 ```
+
+Most ranges are 100 yd, so `at 100 yd` says how high above the point of aim to put the group there to get the zero that gives the MPBR (100 m in metric).
 
 The same with `solve`, as `--explain` prints it. The 100 yd zero's height is dropped, and "4 in up at the highest point" takes its place:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @std --drop rifle.zero.height --observe "height 4in+-0.004in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4in"
+backsight solve tikka.toml eldm-140.toml @std --drop rifle.zero.height --observe "height 4in+-0.004in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4in" --ask "height in at 100yd"
 ```
 
 Fit the BC to a day's drops, keeping the published value in the load file:

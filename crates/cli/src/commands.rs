@@ -88,6 +88,12 @@ pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
     Changes {
         set,
         free: union(&inputs.free, &plan.free),
+        freed_by_command: plan
+            .free
+            .iter()
+            .filter(|f| !inputs.free.contains(f))
+            .cloned()
+            .collect(),
         drop: union(&inputs.drop, &plan.drop),
         observe,
     }
@@ -171,7 +177,15 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
             words.push(quote(v));
         }
     };
-    option("--set", &c.set);
+    // A value the command frees is only where the solver starts, and `solve`
+    // refuses a key that is both set and free, so leave it out.
+    let set: Vec<String> = c
+        .set
+        .iter()
+        .filter(|s| !c.freed_by_command.iter().any(|f| f == key_of(s)))
+        .cloned()
+        .collect();
+    option("--set", &set);
     option("--free", &c.free);
     option("--drop", &c.drop);
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
@@ -312,16 +326,13 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
                 let (value, rest) = ask.format(answer);
-                let moa = value_in(&block[i + 1].1, "moa").map_or(0.0, |v| v.0);
                 let mil = value_in(answer, "mil").map_or(0.0, |v| v.0);
                 let way = if mil < 0.0 { down } else { up };
                 let value = value.trim_start_matches('-').to_string();
-                (
-                    way.to_string(),
-                    value,
-                    rest,
-                    format!("{} moa", fixed(moa.abs(), 1)),
-                )
+                // No moa figure where there is no answer.
+                let moa = value_in(&block[i + 1].1, "moa")
+                    .map_or_else(String::new, |v| format!("{} moa", fixed(v.0.abs(), 1)));
+                (way.to_string(), value, rest, moa)
             };
             rows.push(angle(0, "up", "down"));
             rows.push(angle(2, "right", "left"));
@@ -337,7 +348,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&format!("{}\n", units::spaced(d)));
+            out.push_str(&format!("{}\n", units::shown(d)));
             out.push_str(&table);
         }
         Ok(out)
@@ -368,7 +379,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
             if spec.given.contains_key(&Key::Elevation) {
                 plan.free.push("rifle.elevation".into());
             }
-            Some((units::spaced(d), plan))
+            Some((units::shown(d), plan))
         }
     };
     if recipe.explain {
@@ -390,12 +401,12 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         if let Some((d, _)) = &second {
             let (ask, answer) = &run.answers[4];
             let (value, rest) = ask.format(answer);
-            let moa = value_in(&run.answers[5].1, "moa").map_or(0.0, |v| v.0);
             let way = if value.starts_with('-') { "down" } else { "up" };
+            let moa = value_in(&run.answers[5].1, "moa")
+                .map_or_else(String::new, |v| format!("   ({} moa)", fixed(v.0.abs(), 1)));
             out += &format!(
-                "\nMoved to {d}: dial {way} {} {rest}   ({} moa)\n",
+                "\nMoved to {d}: dial {way} {} {rest}{moa}\n",
                 value.trim_start_matches('-'),
-                fixed(moa.abs(), 1)
             );
         }
         Ok(out)
@@ -439,6 +450,10 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         plan.asks
             .push(format!("distance {d} at rising to -{half}{unit}"));
     }
+    // Most ranges are 100 yd or 100 m: where to put the bullet there for
+    // the zero that gives the MPBR.
+    plan.asks
+        .push(format!("height {} at 100{d}", system.small_length()));
     if spec.given.contains_key(&Key::Zero) {
         plan.drop.push("rifle.zero.height".into());
     }
@@ -485,6 +500,11 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
                 ),
             ));
         }
+        rows.push(row(
+            &format!("at 100 {d}"),
+            a.len() - 1,
+            &format!("sight in here on a 100 {d} range"),
+        ));
         rows.push(row("MPBR", 3, &format!("falls through -{half} {unit}")));
         out += &aligned(&rows);
         Ok(out)

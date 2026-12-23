@@ -895,6 +895,10 @@ fn describe(e: &Entry) -> String {
 pub struct Changes {
     pub set: Vec<String>,
     pub free: Vec<String>,
+    /// The entries of `free` that a command added, not the user. A command
+    /// frees what it finds, so a `--set` of the same key is a value to free
+    /// like one from a file, not a clash.
+    pub freed_by_command: Vec<String>,
     pub drop: Vec<String>,
     /// Observations, each with what gave it: `--observe` or a command.
     pub observe: Vec<(String, String)>,
@@ -905,6 +909,7 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
     let Changes {
         set,
         free,
+        freed_by_command,
         drop,
         observe,
     } = changes;
@@ -1006,7 +1011,9 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
                     .collect()
             }
         };
-        if keys.iter().any(|k| overridden.contains(k)) {
+        if !freed_by_command.iter().any(|f| f.trim() == path)
+            && keys.iter().any(|k| overridden.contains(k))
+        {
             return Err(format!("{path} is both --set and --free"));
         }
         freed.extend(keys.iter().copied());
