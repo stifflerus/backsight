@@ -325,6 +325,31 @@ fn dope_at_each_distance_given() {
 }
 
 #[test]
+fn dope_columns_line_up_across_blocks() {
+    // Decimal points, units, uncertainties and notes each share a column,
+    // across every block, whatever the unit or the number of digits.
+    let r = std_run("dope-align", "dope", &["--at", "500yd", "--at", "1000yd"]).ok();
+    let rows: Vec<&str> = r.out.lines().filter(|l| l.contains('±')).collect();
+    assert!(rows.len() >= 12, "{}", r.out);
+    let column = |l: &str, c: char| l.char_indices().position(|(_, x)| x == c);
+    let same = |f: &dyn Fn(&str) -> Option<usize>| {
+        let at: Vec<usize> = rows.iter().filter_map(|l| f(l)).collect();
+        assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
+    };
+    same(&|l| column(l, '±'));
+    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    // Each value's decimal point, or its end if it has none, is in one column.
+    same(&|l| {
+        let label = l.split_whitespace().next()?;
+        let start = l.find(label)? + label.len();
+        let value = l[start..].trim_start();
+        let begin = l.len() - l[start..].trim_start().len();
+        let number = value.split_whitespace().next()?;
+        Some(begin + number.find('.').unwrap_or(number.len()))
+    });
+}
+
+#[test]
 fn dope_with_and_without_a_space_agree() {
     let a = std_run("dope-space", "dope", &["--at", "650yd"]).ok();
     let b = std_run("dope-space", "dope", &["--at", "650 yd"]).ok();

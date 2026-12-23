@@ -421,15 +421,89 @@ pub type Row = (String, String, String, String);
 
 /// Rows with each column lined up.
 pub fn aligned(rows: &[Row]) -> String {
-    let width =
-        |f: fn(&Row) -> &String| rows.iter().map(|r| f(r).chars().count()).max().unwrap_or(0);
-    let (w0, w1, w2) = (width(|r| &r.0), width(|r| &r.1), width(|r| &r.2));
-    let mut out = String::new();
-    for (label, value, rest, note) in rows {
-        let line = format!("  {label:w0$}  {value:>w1$} {rest:w2$}   {note}");
-        let _ = writeln!(out, "{}", line.trim_end());
+    aligned_groups(&[rows.to_vec()]).remove(0)
+}
+
+/// Groups of rows, each group as its own text, lined up across all groups so
+/// that tables printed one after another share their columns.
+///
+/// Values line up on the decimal point. The unit and the uncertainty after it
+/// (written as `"unit  ±sigma"`) get columns of their own, as does the note.
+pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
+    struct Cells<'a> {
+        label: &'a str,
+        whole: &'a str,
+        frac: &'a str,
+        unit: &'a str,
+        spread: &'a str,
+        note: &'a str,
     }
-    out
+    fn cells(r: &Row) -> Cells<'_> {
+        let (label, value, rest, note) = r;
+        let numeric = value.parse::<f64>().is_ok();
+        let (whole, frac) = match value.find('.') {
+            Some(i) if numeric => value.split_at(i),
+            _ => (value.as_str(), ""),
+        };
+        let (unit, spread) = rest.split_once("  ").unwrap_or((rest.as_str(), ""));
+        Cells {
+            label,
+            whole,
+            frac,
+            unit,
+            spread: spread.trim_start(),
+            note,
+        }
+    }
+    let all: Vec<Vec<Cells>> = groups
+        .iter()
+        .map(|g| g.iter().map(cells).collect())
+        .collect();
+    let width = |f: for<'b> fn(&'b Cells<'b>) -> &'b str| {
+        all.iter()
+            .flatten()
+            .map(|c| f(c).chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let wl = width(|c| c.label);
+    let ww = width(|c| c.whole);
+    let wf = width(|c| c.frac);
+    let wu = width(|c| c.unit);
+    let ws = width(|c| c.spread);
+    let wn = width(|c| c.note);
+    // Notes are mostly numbers with a unit: right-align them so they line up.
+    let notes_right = all
+        .iter()
+        .flatten()
+        .filter(|c| !c.note.is_empty())
+        .all(|c| {
+            c.note
+                .split(' ')
+                .next()
+                .is_some_and(|n| n.parse::<f64>().is_ok())
+        });
+    all.iter()
+        .map(|rows| {
+            let mut out = String::new();
+            for c in rows {
+                let value = format!("{:>ww$}{:wf$}", c.whole, c.frac);
+                let mut line = format!("  {:wl$}  {value} {:wu$}", c.label, c.unit);
+                if ws > 0 {
+                    let _ = write!(line, "  {:ws$}", c.spread);
+                }
+                if !c.note.is_empty() {
+                    if notes_right {
+                        let _ = write!(line, "   {:>wn$}", c.note);
+                    } else {
+                        let _ = write!(line, "   {}", c.note);
+                    }
+                }
+                let _ = writeln!(out, "{}", line.trim_end());
+            }
+            out
+        })
+        .collect()
 }
 
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
