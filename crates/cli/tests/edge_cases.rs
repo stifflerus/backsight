@@ -286,6 +286,28 @@ fn dope_needs_a_distance_past_the_muzzle() {
 }
 
 #[test]
+fn dope_at_each_distance_given() {
+    // Each --at gets its own block, in the order given, none dropped.
+    let r = std_run("dope-each", "dope", &["--at", "300yd", "--at", "600yd"]).ok();
+    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
+    assert_eq!(headings, ["300 yd", "600 yd"], "{}", r.out);
+    let ups: Vec<f64> = r
+        .out
+        .lines()
+        .filter(|l| l.trim_start().starts_with("up"))
+        .map(|l| number_after(l, "up"))
+        .collect();
+    assert_eq!(ups.len(), 2, "{}", r.out);
+    assert!(ups[0] < ups[1], "{ups:?}");
+    // The same as asking for each alone.
+    let one = std_run("dope-each", "dope", &["--at", "600yd"]).ok();
+    assert_eq!(answer(&one, "up"), ups[1]);
+    let r = std_run("dope-each", "dope", &["--at", "600yd", "--at", "300yd"]).ok();
+    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
+    assert_eq!(headings, ["600 yd", "300 yd"], "{}", r.out);
+}
+
+#[test]
 fn dope_with_and_without_a_space_agree() {
     let a = std_run("dope-space", "dope", &["--at", "650yd"]).ok();
     let b = std_run("dope-space", "dope", &["--at", "650 yd"]).ok();

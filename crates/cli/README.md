@@ -85,6 +85,12 @@ What to dial at 650 yd, with today's temperature instead of the preset's:
 backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
 ```
 
+Repeat `--at` for a block per distance, in the order given:
+
+```bash
+backsight dope tikka.toml eldm-140.toml @std --at 300yd --at 600yd
+```
+
 Where the 100 yd zero crosses the line of sight, and what a 200 yd zero would do:
 
 ```bash
