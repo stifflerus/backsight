@@ -789,10 +789,7 @@ pub fn table(
 ) -> Result<String, String> {
     let (start, _, step) = range;
     let shot = s.shot().map_err(error)?;
-    let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut distances = Vec::new();
-    for i in 0..table_rows(range) {
-        let d = start + step * i as f64;
+    let row_at = |d: f64| -> Result<Vec<(f64, f64)>, Error> {
         let mut row = Vec::new();
         for c in columns {
             let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
@@ -802,19 +799,42 @@ pub fn table(
                 continue;
             }
             if c.mach {
-                let m = shot.at_distance(d).map_err(error)?.mach;
-                row.push((m, f64::NAN));
+                row.push((shot.at_distance(d)?.mach, f64::NAN));
                 continue;
             }
-            let p = s.predict(Event::Distance(d), c.measure()).map_err(error)?;
+            let p = s.predict(Event::Distance(d), c.measure())?;
             row.push((
                 to_unit(p.value, &c.unit),
                 to_unit_difference(p.sigma, &c.unit),
             ));
         }
+        Ok(row)
+    };
+    let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut distances = Vec::new();
+    // The first row the bullet does not reach. Distance only grows along the
+    // flight, so no row after it is reached either.
+    let mut unreached = None;
+    for i in 0..table_rows(range) {
+        let d = start + step * i as f64;
+        if unreached.is_none() {
+            match row_at(d) {
+                Ok(row) => rows.push(row),
+                Err(Error::NotReached) => unreached = Some(distances.len()),
+                Err(e) => return Err(error(e)),
+            }
+        }
         distances.push(to_unit(d, system.distance()));
-        rows.push(row);
     }
+    let cut = unreached.unwrap_or(distances.len());
+    let note = unreached.map(|i| {
+        format!(
+            "\n  Not reached within settings.max_time ({} s): {} {} and beyond.\n",
+            plain(shot.max_time_s),
+            plain(distances[i]),
+            system.distance()
+        )
+    });
 
     let places = distance_places(
         to_unit(start, system.distance()),
@@ -831,7 +851,10 @@ pub fn table(
             }
         }
         let _ = writeln!(out, "{}", header.join(","));
-        for (d, row) in distances.iter().zip(&rows) {
+        // Rows not reached are listed with their cells empty.
+        let empty = vec![(f64::NAN, f64::NAN); columns.len()];
+        let all = rows.iter().chain(std::iter::repeat(&empty));
+        for (d, row) in distances.iter().zip(all) {
             let mut cells = vec![fixed(*d, places.max(3))];
             for (c, (v, sg)) in columns.iter().zip(row) {
                 // Three places more than the text table: plenty for any use.
@@ -858,7 +881,7 @@ pub fn table(
     let mut header = vec![system.distance().to_string()];
     header.extend(columns.iter().map(|c| c.header()));
     let mut grid: Vec<Vec<(String, String)>> = Vec::new();
-    for (d, row) in distances.iter().zip(&rows) {
+    for (d, row) in distances[..cut].iter().zip(&rows) {
         let mut cells = vec![(fixed(*d, places), String::new())];
         for (c, (v, sg)) in columns.iter().zip(row) {
             let places = if c.mach { 2 } else { c.places() };
@@ -907,6 +930,7 @@ pub fn table(
             .collect();
         let _ = writeln!(out, "{}", line.join("   ").trim_end());
     }
+    out.extend(note);
     Ok(out)
 }
 

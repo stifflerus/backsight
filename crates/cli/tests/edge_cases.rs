@@ -205,6 +205,31 @@ fn physically_impossible_values_are_refused() {
 // ---- table ranges ----
 
 #[test]
+fn a_table_past_reach_keeps_the_rows_reached() {
+    let range = ["--range", "0..8000yd", "--step", "2000yd"];
+    let r = std_run("table-reach", "table", &range).ok();
+    r.line("4000", "±").line("6000", "±").line(
+        "Not reached within settings.max_time (30 s)",
+        "8000 yd and beyond",
+    );
+    assert!(!r.out.lines().any(|l| l.starts_with("8000")), "{}", r.out);
+    // CSV lists every row, those not reached with empty cells.
+    let r = std_run("table-reach", "table", &[&range[..], &["--csv"]].concat()).ok();
+    let last = r.out.lines().last().unwrap();
+    assert!(
+        last.starts_with("8000.000,") && last.trim_end_matches(',') == "8000.000",
+        "{last}"
+    );
+    assert!(
+        r.out
+            .lines()
+            .any(|l| l.starts_with("6000.000,") && l.contains("536")),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
 fn a_range_of_one_point_has_one_row() {
     let r = std_run("one-row", "table", &["--range", "0..0yd", "--csv"]).ok();
     assert_eq!(r.out.lines().count(), 2, "{}", r.out);
