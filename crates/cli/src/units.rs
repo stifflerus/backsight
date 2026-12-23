@@ -294,6 +294,25 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
     Ok(v.si)
 }
 
+/// The unit a value is written in, by its usual name: `"650 YARDS"` is in
+/// `"yd"`. None for a bare number.
+pub fn unit_of(text: &str) -> Option<&'static str> {
+    let main = text.split("+-").next().unwrap_or(text);
+    let (_, unit) = number_and_unit(main.split('±').next().unwrap_or(main)).ok()?;
+    find(unit).map(|u| u.names[0])
+}
+
+/// A number with as many decimals as it needs, up to six: 0.5, 600, 1.25.
+pub fn plain(x: f64) -> String {
+    let text = format!("{x:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.to_string()
+    }
+}
+
 /// A value as written, with a space between number and unit for display:
 /// `"650yd"` becomes `"650 yd"`.
 pub fn spaced(text: &str) -> String {

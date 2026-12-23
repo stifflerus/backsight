@@ -523,7 +523,7 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
     assert!(r.ok, "{}", r.err);
     assert_eq!(number_after(&r.out, "distance at the far zero"), zero_yd);
     assert_eq!(
-        number_after(&r.out, "distance at falling to -4.0 in"),
+        number_after(&r.out, "distance at falling to -4 in"),
         mpbr_yd
     );
 }
@@ -756,4 +756,31 @@ fn values_need_no_space_before_the_unit() {
         ],
     );
     assert!(r.ok, "{}", r.err);
+}
+
+#[test]
+fn places_are_described_in_the_units_written() {
+    let d = dir("written", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(
+        &d,
+        &args(
+            &["solve"],
+            &[
+                "--ask",
+                "elevation at 600m",
+                "--ask",
+                "velocity at 250ms",
+                "--ask",
+                "time at falling to -0.5m",
+            ],
+        ),
+    );
+    assert!(r.ok, "{}", r.err);
+    for label in [
+        "elevation at 600 m",
+        "velocity at 250 ms",
+        "time at falling to -0.5 m",
+    ] {
+        assert!(r.out.contains(label), "{label} in\n{}", r.out);
+    }
 }

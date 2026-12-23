@@ -85,12 +85,12 @@ impl Ask {
     }
 
     /// What the question asks, in words: "distance at the far zero".
-    pub fn describe(&self, system: System) -> String {
+    pub fn describe(&self) -> String {
         let name = match self.asked {
             Asked::Mach => "mach",
             Asked::Measure(o) => o.name(),
         };
-        format!("{name} at {}", describe_at(system, self.at))
+        format!("{name} at {}", describe_at(self.at))
     }
 
     pub fn needs_mass(&self) -> bool {

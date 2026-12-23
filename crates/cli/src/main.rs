@@ -198,7 +198,7 @@ fn table(args: TableArgs) -> Result<String, String> {
         if args.csv {
             Ok(table)
         } else {
-            Ok(report::table_summary(system, run.spec, run.built, run.solution) + &table)
+            Ok(report::table_summary(run.spec, run.built, run.solution) + &table)
         }
     })
 }
@@ -221,7 +221,7 @@ fn run(cli: Cli) -> Result<String, String> {
             let system = args.inputs.units;
             commands::solved(&args.inputs, &plan, |run| {
                 Ok(report::solve(system, run.spec, run.built, run.solution)
-                    + &report::answers(system, &run.answers))
+                    + &report::answers(&run.answers))
             })
         }
         Command::Table(args) => table(args),

@@ -2,7 +2,7 @@
 //! What the commands print.
 use crate::build::{Built, Label, name_of};
 use crate::input::{At, Key, Observed, Spec};
-use crate::units::{to_unit, to_unit_difference};
+use crate::units::{plain, to_unit, to_unit_difference};
 use backsight_core::{Analysis, Error, Event, Measure, Quantity, Solution, Status};
 use clap::ValueEnum;
 use std::fmt::Write;
@@ -66,10 +66,6 @@ impl System {
             System::Metric => "cm",
         }
     }
-
-    fn format_distance(self, m: f64) -> String {
-        format!("{:.0} {}", to_unit(m, self.distance()), self.distance())
-    }
 }
 
 pub fn unit_label(unit: &str) -> &str {
@@ -130,27 +126,23 @@ fn split_quantity(system: System, q: Quantity, value: f64, sigma: f64) -> (Strin
     }
 }
 
-/// A point on the trajectory, in words.
-pub fn describe_at(system: System, at: At) -> String {
-    let height = |h: f64| {
-        let u = system.small_length();
-        format!("{} {u}", fixed(to_unit(h, u), 1))
-    };
+/// A point on the trajectory, in words, in the units it was written in.
+pub fn describe_at(at: At) -> String {
+    let written = |si: f64, unit: &str| format!("{} {unit}", plain(to_unit(si, unit)));
     match at {
-        At::DistanceM(d) => system.format_distance(d),
-        At::TimeS(t) => format!("{t:.3} s"),
+        At::DistanceM(d, u) | At::TimeS(d, u) => written(d, u),
         At::Highest => "the highest point".into(),
         At::Apex => "the apex".into(),
         At::NearZero => "the near zero".into(),
         At::FarZero => "the far zero".into(),
         At::Mach(m) => format!("mach {m}"),
-        At::RisingTo(h) => format!("rising to {}", height(h)),
-        At::FallingTo(h) => format!("falling to {}", height(h)),
+        At::RisingTo(h, u) => format!("rising to {}", written(h, u)),
+        At::FallingTo(h, u) => format!("falling to {}", written(h, u)),
     }
 }
 
-pub fn describe_label(system: System, l: &Label) -> String {
-    let at = describe_at(system, l.at);
+pub fn describe_label(l: &Label) -> String {
+    let at = describe_at(l.at);
     let what = if l.zero {
         format!(
             "zero ({})",
@@ -167,9 +159,9 @@ pub fn describe_label(system: System, l: &Label) -> String {
 }
 
 /// One line per constraint: what it is.
-fn constraint_name(system: System, built: &Built, index: usize) -> String {
+fn constraint_name(built: &Built, index: usize) -> String {
     match index.checked_sub(built.labels.len()) {
-        None => describe_label(system, &built.labels[index]),
+        None => describe_label(&built.labels[index]),
         Some(_) => "a prior".into(),
     }
 }
@@ -373,7 +365,7 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
     Err(out.trim_end().to_string())
 }
 
-fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
+fn status_line(built: &Built, s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
     let worst = s.worst().map(|w| {
@@ -382,7 +374,7 @@ fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
             .iter()
             .position(|r| std::ptr::eq(r, w))
             .unwrap_or(0);
-        (w.normalized().abs(), constraint_name(system, built, index))
+        (w.normalized().abs(), constraint_name(built, index))
     });
     let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
     match (s.status(), worst) {
@@ -405,7 +397,7 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// The answers to `--ask` questions, aligned.
-pub fn answers(system: System, answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
+pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
     let mut out = String::new();
     if answered.is_empty() {
         return out;
@@ -414,7 +406,7 @@ pub fn answers(system: System, answered: &[(crate::ask::Ask, crate::ask::Answer)
         .iter()
         .map(|(q, a)| {
             let (value, rest) = q.format(*a);
-            (q.describe(system), value, rest, String::new())
+            (q.describe(), value, rest, String::new())
         })
         .collect();
     let _ = writeln!(out, "\n  answers");
@@ -443,7 +435,7 @@ pub fn aligned(rows: &[Row]) -> String {
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(system, built, s));
+    let _ = writeln!(out, "{}\n", status_line(built, s));
     let estimates = s.estimates();
     let width = estimates
         .iter()
@@ -494,7 +486,7 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
                 places + 1,
                 to_unit_difference(r.sigma, unit),
                 unit,
-                constraint_name(system, built, i)
+                constraint_name(built, i)
             )
         })
         .collect();
@@ -725,9 +717,9 @@ pub fn fixed(v: f64, places: usize) -> String {
 }
 
 /// The short summary printed above a table.
-pub fn table_summary(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
+pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(system, built, s));
+    let _ = writeln!(out, "{}\n", status_line(built, s));
     out
 }

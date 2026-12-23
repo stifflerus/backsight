@@ -241,8 +241,10 @@ pub const OBSERVED: [Observed; 8] = [
 /// Where along the trajectory an observation was made, or a question asked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
-    DistanceM(f64),
-    TimeS(f64),
+    /// A distance, and the unit it was written in.
+    DistanceM(f64, &'static str),
+    /// A time, and the unit it was written in.
+    TimeS(f64, &'static str),
     /// The highest point above the line of sight.
     Highest,
     /// The highest point above the ground.
@@ -253,10 +255,12 @@ pub enum At {
     FarZero,
     /// Slowing through a Mach number.
     Mach(f64),
-    /// Rising to a height relative to the sight, in metres.
-    RisingTo(f64),
-    /// Falling to a height relative to the sight, in metres.
-    FallingTo(f64),
+    /// Rising to a height relative to the sight, in metres, and the unit it
+    /// was written in.
+    RisingTo(f64, &'static str),
+    /// Falling to a height relative to the sight, in metres, and the unit it
+    /// was written in.
+    FallingTo(f64, &'static str),
 }
 
 /// What `at` accepts besides a distance or a time.
@@ -294,10 +298,11 @@ impl At {
                         if v.sigma.is_some() {
                             return Err(format!("\"{text}\": a height here cannot be uncertain"));
                         }
+                        let unit = units::unit_of(h).unwrap_or("m");
                         return Ok(if rising {
-                            At::RisingTo(v.si)
+                            At::RisingTo(v.si, unit)
                         } else {
-                            At::FallingTo(v.si)
+                            At::FallingTo(v.si, unit)
                         });
                     }
                 }
@@ -313,9 +318,10 @@ impl At {
                         text.trim()
                     ));
                 }
+                let unit = units::unit_of(&t).unwrap_or("m");
                 match dim {
-                    Dim::Length => At::DistanceM(v.si),
-                    _ => At::TimeS(v.si),
+                    Dim::Length => At::DistanceM(v.si, unit),
+                    _ => At::TimeS(v.si, unit),
                 }
             }
         };
@@ -656,10 +662,10 @@ fn read_contents(
 /// Refuses an observation that says nothing, such as the distance at a distance.
 fn check_observation(observed: Observed, at: At) -> Result<(), String> {
     match (observed, at) {
-        (Observed::Distance, At::DistanceM(_)) => {
+        (Observed::Distance, At::DistanceM(..)) => {
             Err("a distance at a distance says nothing".into())
         }
-        (Observed::Time, At::TimeS(_)) => Err("a time at a time says nothing".into()),
+        (Observed::Time, At::TimeS(..)) => Err("a time at a time says nothing".into()),
         _ => Ok(()),
     }
 }
@@ -985,7 +991,9 @@ mod tests {
             }
         );
         assert_eq!(c.observations.len(), 1);
-        assert!(matches!(c.observations[0].at, At::DistanceM(d) if (d - 548.64).abs() < 1e-9));
+        assert!(
+            matches!(c.observations[0].at, At::DistanceM(d, "yd") if (d - 548.64).abs() < 1e-9)
+        );
     }
 
     #[test]
@@ -1016,9 +1024,9 @@ mod tests {
         assert_eq!(At::parse("transonic").unwrap(), At::Mach(1.2));
         assert_eq!(At::parse("mach 1.5").unwrap(), At::Mach(1.5));
         assert!(
-            matches!(At::parse("falling to -4 in").unwrap(), At::FallingTo(h) if (h + 0.1016).abs() < 1e-12)
+            matches!(At::parse("falling to -4 in").unwrap(), At::FallingTo(h, "in") if (h + 0.1016).abs() < 1e-12)
         );
-        assert!(matches!(At::parse("0.8 s").unwrap(), At::TimeS(t) if t == 0.8));
+        assert!(matches!(At::parse("0.8 s").unwrap(), At::TimeS(t, "s") if t == 0.8));
         assert!(At::parse("mach fast").is_err());
         assert!(At::parse("falling to -4").unwrap_err().contains("no unit"));
         assert!(At::parse("600 yd +- 1").is_err());

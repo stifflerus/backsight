@@ -172,15 +172,15 @@ fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
 /// The solver's event for a point on the trajectory.
 pub fn event(at: At) -> Event<f64> {
     match at {
-        At::DistanceM(d) => Event::Distance(d),
-        At::TimeS(t) => Event::Time(t),
+        At::DistanceM(d, _) => Event::Distance(d),
+        At::TimeS(t, _) => Event::Time(t),
         At::Highest => Event::MaxOrdinate,
         At::Apex => Event::Apex,
         At::NearZero => Event::RisingThroughSight,
         At::FarZero => Event::FallingThroughSight,
         At::Mach(m) => Event::MachBelow(m),
-        At::RisingTo(h) => Event::RisingToHeight(h),
-        At::FallingTo(h) => Event::FallingToHeight(h),
+        At::RisingTo(h, _) => Event::RisingToHeight(h),
+        At::FallingTo(h, _) => Event::FallingToHeight(h),
     }
 }
 
@@ -264,7 +264,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
             observations.push(Observation::new(Event::Distance(d), measure, 0.0));
             labels.push(Label {
                 observed,
-                at: At::DistanceM(d),
+                at: At::DistanceM(d, crate::units::unit_of(&zero.text).unwrap_or("m")),
                 zero: true,
                 source: zero.source.clone(),
             });

@@ -272,7 +272,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         let per = if built.mass_kg.is_some() { 8 } else { 7 };
         for (i, (d, block)) in distances.iter().zip(run.answers.chunks(per)).enumerate() {
             if i > 0 {
@@ -343,7 +343,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         return Ok(out);
     }
     let mut out = solved(inputs, &first, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         match run.spec.given.get(&Key::Zero) {
             Some(z) if !run.spec.drop_zero_height => {
                 out += &format!("Zeroed at {} ({})\n", z.text, z.source);
@@ -416,7 +416,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         let mut out = format!(
             "mpbr        the bullet stays within {half} {unit} of the line of sight out to the MPBR\n"
         );
-        out += &report::table_summary(system, run.spec, run.built, run.solution);
+        out += &report::table_summary(run.spec, run.built, run.solution);
         let a = &run.answers;
         let row = |label: &str, i: usize, note: &str| {
             let (value, rest) = a[i].0.format(a[i].1);
@@ -472,7 +472,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
         for (label, i) in [("transonic (mach 1.2)", 4), ("subsonic (mach 1.0)", 6)] {
             let (value, rest) = run.answers[i].0.format(run.answers[i].1);
