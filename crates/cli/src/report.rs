@@ -502,24 +502,30 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
     notes(&mut out, spec, built);
     let _ = writeln!(out, "{}\n", status_line(built, s));
     let estimates = s.estimates();
-    let width = estimates
+    let rows: Vec<Row> = estimates
         .iter()
-        .map(|e| name_of(e.quantity).len())
-        .max()
-        .unwrap_or(0);
-    let parts: Vec<_> = estimates
-        .iter()
-        .map(|e| split_quantity(system, e.quantity, e.value, e.sigma))
+        .map(|e| {
+            let (value, rest) = split_quantity(system, e.quantity, e.value, e.sigma);
+            // "unit  ±σ" stays together for aligned(); a wind side after it is a note.
+            let (unit, spread) = rest.split_once("  ").unwrap_or((&rest, ""));
+            let (spread, side) = spread.split_once(' ').unwrap_or((spread, ""));
+            let mut note = side.to_string();
+            if e.weak {
+                note = if note.is_empty() {
+                    "(weak)".into()
+                } else {
+                    format!("{note}  (weak)")
+                };
+            }
+            let rest = if spread.is_empty() {
+                unit.to_string()
+            } else {
+                format!("{unit}  {spread}")
+            };
+            (name_of(e.quantity).to_string(), value, rest, note)
+        })
         .collect();
-    let value_width = parts.iter().map(|p| p.0.chars().count()).max().unwrap_or(0);
-    for (e, (value, rest)) in estimates.iter().zip(&parts) {
-        let _ = writeln!(
-            out,
-            "  {:width$}  {value:>value_width$} {rest}{}",
-            name_of(e.quantity),
-            if e.weak { "  (weak)" } else { "" }
-        );
-    }
+    out.push_str(&aligned(&rows));
     let mut pairs = Vec::new();
     for i in 0..estimates.len() {
         for j in i + 1..estimates.len() {
@@ -739,33 +745,57 @@ pub fn table(
         return Ok(out);
     }
 
-    let mut grid = vec![{
-        let mut h = vec![system.distance().to_string()];
-        h.extend(columns.iter().map(|c| c.header()));
-        h
-    }];
+    // Each cell is a value and, for some columns, its uncertainty: two
+    // sub-columns, so values line up on their last digit and the ± with them.
+    let mut header = vec![system.distance().to_string()];
+    header.extend(columns.iter().map(|c| c.header()));
+    let mut grid: Vec<Vec<(String, String)>> = Vec::new();
     for (d, row) in distances.iter().zip(&rows) {
-        let mut cells = vec![format!("{d:.0}")];
+        let mut cells = vec![(format!("{d:.0}"), String::new())];
         for (c, (v, sg)) in columns.iter().zip(row) {
             let places = if c.mach { 2 } else { c.places() };
             cells.push(if v.is_nan() {
-                "-".into()
+                ("-".into(), String::new())
             } else if c.shows_sigma() {
-                format!("{} ±{sg:.places$}", fixed(*v, places))
+                (fixed(*v, places), format!("±{sg:.places$}"))
             } else {
-                fixed(*v, places)
+                (fixed(*v, places), String::new())
             });
         }
         grid.push(cells);
     }
-    let widths: Vec<usize> = (0..grid[0].len())
-        .map(|j| grid.iter().map(|r| r[j].chars().count()).max().unwrap_or(0))
+    let width = |j: usize, f: fn(&(String, String)) -> &String| {
+        grid.iter()
+            .map(|r| f(&r[j]).chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let layout: Vec<(usize, usize, usize)> = (0..header.len())
+        .map(|j| {
+            let (wv, ws) = (width(j, |c| &c.0), width(j, |c| &c.1));
+            let body = if ws > 0 { wv + 1 + ws } else { wv };
+            // A header wider than the values pads the values on the left.
+            let pad = header[j].chars().count().saturating_sub(body);
+            (pad + wv, ws, pad + body)
+        })
         .collect();
+    let line: Vec<_> = header
+        .iter()
+        .zip(&layout)
+        .map(|(h, &(_, _, w))| format!("{h:>w$}"))
+        .collect();
+    let _ = writeln!(out, "{}", line.join("   ").trim_end());
     for r in &grid {
         let line: Vec<_> = r
             .iter()
-            .zip(&widths)
-            .map(|(cell, w)| format!("{cell:>w$}"))
+            .zip(&layout)
+            .map(|((v, sg), &(wv, ws, _))| {
+                if ws > 0 {
+                    format!("{v:>wv$} {sg:ws$}")
+                } else {
+                    format!("{v:>wv$}")
+                }
+            })
             .collect();
         let _ = writeln!(out, "{}", line.join("   ").trim_end());
     }
