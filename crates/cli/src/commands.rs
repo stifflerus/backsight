@@ -198,9 +198,9 @@ fn crossings(system: System, answered: &[(Ask, Answer)]) -> (Vec<Row>, String) {
             ];
             let note = if doubtful {
                 format!(
-                    "  The highest point is only {} {h} (±{}) above the line of sight, so within the\n  \
-                     uncertainty the bullet may only touch it, or not reach it, and where it\n  \
-                     crosses is not well defined. A farther zero gives clear crossings.\n",
+                    "  The highest point is only {} {h} (±{}) above the line of sight.\n  \
+                     So the bullet may only touch the line, or not reach it at all.\n  \
+                     Where it crosses is not well defined. A farther zero gives clear crossings.\n",
                     fixed(height, 2),
                     fixed(spread, 2)
                 )
@@ -414,7 +414,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
     }
     solved(inputs, &plan, |run| {
         let mut out = format!(
-            "mpbr        the bullet stays within {half} {unit} of the line of sight out to the MPBR\n"
+            "mpbr        stays within {half} {unit} of the line of sight out to the MPBR\n"
         );
         out += &report::table_summary(run.spec, run.built, run.solution);
         let a = &run.answers;
@@ -508,7 +508,7 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
     }
     if spec.observations.is_empty() {
         return Err(format!(
-            "fitting {} needs observations: drops, velocities or times in [[observe]] blocks",
+            "fitting {} needs observations\n  give drops, velocities or times in [[observe]] blocks",
             key.path()
         ));
     }
@@ -526,20 +526,19 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
             .find(|e| e.quantity == quantity)
             .expect("the fitted quantity is unknown");
         let shown = report::format_quantity(system, quantity, fitted.value, Some(fitted.sigma));
-        out += &format!("\n  fitted       {} {shown}", build::name_of(quantity));
+        out += &format!("\n  fitted       {} {shown}\n", build::name_of(quantity));
         if let Some(e) = before {
             let was = e.number();
             // Both are uncertain when the given value was a prior.
             let spread = fitted.sigma.hypot(was.sigma.unwrap_or(0.0));
             let apart = (fitted.value - was.si).abs() / spread;
             out += &format!(
-                ", against \"{}\" given ({}): {}σ apart",
+                "  given        \"{}\" ({}), {}σ apart\n",
                 e.text,
                 e.source,
                 fixed(apart, 1)
             );
         }
-        out.push('\n');
         Ok(out)
     })
 }

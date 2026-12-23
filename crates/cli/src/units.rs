@@ -133,6 +133,16 @@ fn find(name: &str) -> Option<&'static Unit> {
 }
 
 /// Converts an SI value to a named unit, for display.
+/// A word with "a" or "an" before it, by its first letter.
+fn a_or_an(word: &str) -> String {
+    let article = if word.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {word}")
+}
+
 pub fn to_unit(si: f64, name: &str) -> f64 {
     let u = find(name).unwrap_or_else(|| panic!("unknown display unit {name}"));
     (si - u.offset) / u.scale
@@ -209,14 +219,14 @@ fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Un
     match find(unit_text) {
         Some(u) if u.dim == dim => Ok(Some(u)),
         Some(u) => Err(format!(
-            "\"{whole}\": {unit_text} is a {}, but a {} is needed ({})",
-            u.dim.name(),
-            dim.name(),
+            "\"{whole}\": {unit_text} is {}, but {} is needed ({})",
+            a_or_an(u.dim.name()),
+            a_or_an(dim.name()),
             dim.example()
         )),
         None => Err(format!(
-            "\"{whole}\": unknown unit \"{unit_text}\" (for a {}, try {})",
-            dim.name(),
+            "\"{whole}\": unknown unit \"{unit_text}\"\n  for {}, try {}",
+            a_or_an(dim.name()),
             dim.example()
         )),
     }
@@ -306,7 +316,7 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
         }
     }
     let v = parse(text, Dim::Angle)
-        .map_err(|e| format!("{e}; or give a clock direction, like \"3 o'clock\""))?;
+        .map_err(|e| format!("{e}\n  or give a clock direction, like \"3 o'clock\""))?;
     if v.sigma.is_some() {
         return Err(format!(
             "\"{text}\": a wind direction cannot have an uncertainty"
@@ -356,7 +366,7 @@ pub fn spaced(text: &str) -> String {
 pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), String> {
     if range.contains("step") {
         return Err(format!(
-            "--range \"{range}\": give the step on its own, like --range 100yd..1000yd --step 100yd"
+            "--range \"{range}\": give the step on its own\n  for example --range 100yd..1000yd --step 100yd"
         ));
     }
     let (start, end) = range
@@ -386,7 +396,7 @@ pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), S
     };
     if !(s > 0.0 && a >= 0.0 && b >= a) {
         return Err(format!(
-            "--range \"{range}\": the range must run upward from zero or more, with a step above zero"
+            "--range \"{range}\": the range must run upward from zero or more\n  with a step above zero"
         ));
     }
     Ok((a, b, s))

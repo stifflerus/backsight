@@ -166,14 +166,24 @@ fn constraint_name(built: &Built, index: usize) -> String {
     }
 }
 
-fn hint(q: Quantity, zeroed: bool) -> &'static str {
+/// Whether the zero, as used, fixes `q` once the rest is known: its height
+/// fixes the elevation and its windage the azimuth.
+fn set_by_zero(q: Quantity, spec: &Spec) -> bool {
+    spec.given.contains_key(&Key::Zero)
+        && match q {
+            Quantity::ElevationRad => !spec.drop_zero_height,
+            Quantity::AzimuthRad => !spec.drop_zero_windage,
+            _ => false,
+        }
+}
+
+fn hint(q: Quantity, spec: &Spec) -> &'static str {
     match q {
-        Quantity::ElevationRad | Quantity::AzimuthRad if zeroed => "",
+        _ if set_by_zero(q, spec) => "set by the zero, once the rest is known",
         Quantity::MuzzleVelocityMps => "give load.velocity, or observe a velocity",
         Quantity::BallisticCoefficientKgM2 => "give load.bc, or observe at more distances",
-        Quantity::ElevationRad | Quantity::AzimuthRad => {
-            "give rifle.zero, or observe drops and windage"
-        }
+        Quantity::ElevationRad => "give rifle.zero, or observe drops",
+        Quantity::AzimuthRad => "give rifle.zero, or observe windage",
         Quantity::SightHeightM => "give rifle.sight_height",
         Quantity::LookAngleRad => "give shot.look_angle, or use @level",
         Quantity::CrosswindMps | Quantity::TailwindMps => {
@@ -186,29 +196,34 @@ fn hint(q: Quantity, zeroed: bool) -> &'static str {
     }
 }
 
-/// Free quantities, and what would fix them.
-fn free_lines(out: &mut String, count: usize, free: &[Quantity], zeroed: bool) {
-    let names: Vec<_> = free.iter().map(|&q| name_of(q)).collect();
-    let _ = writeln!(
-        out,
-        "Free         {count} ({}involving {})",
-        if count == 1 && free.len() > 1 {
-            "one combination, "
-        } else {
-            ""
-        },
-        names.join(", ")
-    );
-    let mut hints: Vec<&str> = free
-        .iter()
-        .map(|&q| hint(q, zeroed))
-        .filter(|h| !h.is_empty())
-        .collect();
-    hints.dedup();
-    for h in hints {
-        let _ = writeln!(out, "             {h}");
+/// What would fix an unknown, or how the data finds it.
+fn fix(q: Quantity, free: bool, spec: &Spec) -> &'static str {
+    if free {
+        hint(q, spec)
+    } else {
+        "found from the data"
     }
-    // @std covers the three most often missing at once.
+}
+
+/// Unknowns, one per line, each with what would fix it: `(quantity, free)`.
+fn unknown_table(out: &mut String, heading: &str, unknowns: &[(Quantity, bool)], spec: &Spec) {
+    let width = unknowns
+        .iter()
+        .map(|&(q, _)| name_of(q).chars().count())
+        .max()
+        .unwrap_or(0);
+    if unknowns.iter().any(|&(_, free)| free) {
+        let _ = writeln!(out, "{heading:w$}what would fix it", w = width + 4);
+    } else {
+        let _ = writeln!(out, "{heading}");
+    }
+    for &(q, free) in unknowns {
+        let _ = writeln!(out, "  {:width$}  {}", name_of(q), fix(q, free, spec));
+    }
+}
+
+/// A tip, when @std would give the three things most often missing at once.
+fn std_tip(out: &mut String, free: &[Quantity]) {
     let any = |qs: &[Quantity]| qs.iter().any(|q| free.contains(q));
     if any(&[Quantity::LookAngleRad])
         && any(&[Quantity::CrosswindMps, Quantity::TailwindMps])
@@ -220,9 +235,19 @@ fn free_lines(out: &mut String, count: usize, free: &[Quantity], zeroed: bool) {
     {
         let _ = writeln!(
             out,
-            "             or all three at once: @std, for a level shot, no wind and the ICAO atmosphere"
+            "Tip          @std gives a level shot, no wind and the ICAO atmosphere at once"
         );
     }
+}
+
+/// How many are free, and what that means.
+fn free_line(count: usize, involved: usize) -> String {
+    let combination = if count == 1 && involved > 1 {
+        " (one combination)"
+    } else {
+        ""
+    };
+    format!("Free         {count}{combination}: every command but check needs 0")
 }
 
 fn notes(out: &mut String, spec: &Spec, built: &Built) {
@@ -275,12 +300,12 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
             g.source
         ));
     }
-    let open: Vec<_> = built
+    let open: Vec<(Quantity, bool)> = built
         .unknowns
         .iter()
         .enumerate()
         .filter(|&(i, _)| built.is_open(i))
-        .map(|(_, u)| name_of(u.quantity))
+        .map(|(i, u)| (u.quantity, i < a.unknowns && a.is_free(i)))
         .collect();
     if !built.drag_given {
         let _ = writeln!(
@@ -288,15 +313,15 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
             "Missing      load.drag: say G1 or G7; nothing can be solved without it"
         );
     }
-    let _ = writeln!(
-        out,
-        "Unknown      {}",
-        if open.is_empty() {
-            "nothing".into()
-        } else {
-            open.join(", ")
+    if open.is_empty() {
+        let _ = writeln!(out, "Unknown      nothing");
+    } else {
+        if !out.is_empty() {
+            out.push('\n');
         }
-    );
+        unknown_table(&mut out, "Unknown", &open, spec);
+        out.push('\n');
+    }
     let priors = built.unknowns.len() - open.len();
     let _ = writeln!(
         out,
@@ -320,8 +345,8 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
             .filter(|&i| a.is_free(i))
             .map(|i| built.unknowns[i].quantity)
             .collect();
-        free_lines(&mut out, a.free_count(), &free, spec.zeroed());
-        let _ = writeln!(out, "             every command but check needs 0 free");
+        let _ = writeln!(out, "{}", free_line(a.free_count(), free.len()));
+        std_tip(&mut out, &free);
     }
     out
 }
@@ -335,7 +360,7 @@ pub fn error(e: Error) -> String {
                 .into()
         }
         Error::Unreachable => {
-            "no values of the unknowns reach the observations: a target may be out of range, \
+            "no values of the unknowns reach the observations\n  a target may be out of range, \
              or the data may be wrong"
                 .into()
         }
@@ -361,7 +386,9 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
         .collect();
     let count = solution.estimates().len() - solution.rank();
     let mut out = format!("{count} free, but this command needs 0\n");
-    free_lines(&mut out, count, &free, spec.zeroed());
+    let rows: Vec<_> = free.iter().map(|&q| (q, true)).collect();
+    unknown_table(&mut out, "Free", &rows, spec);
+    std_tip(&mut out, &free);
     Err(out.trim_end().to_string())
 }
 
@@ -379,14 +406,14 @@ fn status_line(built: &Built, s: &Solution<f64>) -> String {
     let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
     match (s.status(), worst) {
         (Status::Inconsistent, Some((x, what))) => {
-            format!("Inconsistent: {counts}; {what} misses by {x:.1}σ. Check or remove it.")
+            format!("Inconsistent: {counts}\n  {what} misses by {x:.1}σ. Check or remove it.")
         }
         (Status::Determined, _) => format!("Determined: {counts}, fitted exactly"),
         (Status::Overdetermined, Some((x, _))) => {
             format!("Overdetermined: {counts}, all fit within {x:.1}σ")
         }
         (Status::WeaklyDetermined, _) => format!(
-            "Weakly determined: {counts}; unknowns marked \"weak\" are too uncertain to rely on"
+            "Weakly determined: {counts}\n  unknowns marked \"weak\" are too uncertain to rely on"
         ),
         (status, _) => format!("{status:?}: {counts}"),
     }
@@ -468,8 +495,12 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             }
         }
     }
-    if !pairs.is_empty() {
-        let _ = writeln!(out, "\n  correlated   {}", pairs.join(", "));
+    for (i, pair) in pairs.iter().enumerate() {
+        if i == 0 {
+            let _ = writeln!(out, "\n  correlated   {pair}");
+        } else {
+            let _ = writeln!(out, "               {pair}");
+        }
     }
     let defaults: Vec<_> = s
         .residuals()
@@ -522,7 +553,7 @@ impl Column {
             "mach" => (Observed::Velocity, true),
             _ => {
                 return Err(format!(
-                    "unknown column \"{name}\"; the columns are elevation, windage, height, \
+                    "unknown column \"{name}\"\n  columns: elevation, windage, height, \
                      right, velocity, mach, energy, time"
                 ));
             }

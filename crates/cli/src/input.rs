@@ -264,8 +264,9 @@ pub enum At {
 }
 
 /// What `at` accepts besides a distance or a time.
-pub const AT_NAMES: &str = "a distance, a time, highest, apex, near zero, far zero, \
-                            transonic, subsonic, mach 1.5, rising to -4 in, falling to -4 in";
+pub const AT_NAMES: &str = "a distance or a time, like 600 yd or 0.5 s\n  \
+                            an event: highest, apex, near zero, far zero, transonic, subsonic\n  \
+                            or a condition: mach 1.5, rising to -4 in, falling to -4 in";
 
 impl At {
     /// Reads a point on the trajectory: `"600 yd"`, `"0.8 s"`, `"far zero"`,
@@ -308,7 +309,7 @@ impl At {
                 }
                 let (dim, v) = units::parse_any(&t, &[Dim::Length, Dim::Time]).map_err(|_| {
                     format!(
-                        "\"{}\" is not a point on the trajectory: give {AT_NAMES}",
+                        "\"{}\" is not a point on the trajectory\n  give {AT_NAMES}",
                         text.trim()
                     )
                 })?;
@@ -347,13 +348,6 @@ pub struct Spec {
     pub drop_zero_windage: bool,
     /// What the command line changed, for the report.
     pub notes: Vec<String>,
-}
-
-impl Spec {
-    /// Whether some part of a zero is in use.
-    pub fn zeroed(&self) -> bool {
-        self.given.contains_key(&Key::Zero) && !(self.drop_zero_height && self.drop_zero_windage)
-    }
 }
 
 type V = Option<Spanned<toml::Value>>;
@@ -485,8 +479,7 @@ pub static PRESETS: &[Preset] = &[
     },
     Preset {
         name: "stp",
-        about: "IUPAC standard temperature and pressure (a general reference, not a \
-                shooting one); gives no humidity",
+        about: "IUPAC standard temperature and pressure, not a shooting one; no humidity",
         text: "[weather]\ntemperature = \"0 C\"\nstation_pressure = \"100 kPa\"\n",
         includes: &[],
     },
@@ -707,7 +700,10 @@ fn read(name: &str) -> Result<Contents, String> {
     if let Some(preset) = name.strip_prefix('@') {
         let p = PRESETS.iter().find(|p| p.name == preset).ok_or_else(|| {
             let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
-            format!("unknown preset @{preset} (there are {})", names.join(", "))
+            format!(
+                "unknown preset @{preset}\n  the presets are {}",
+                names.join(", ")
+            )
         })?;
         let name = p.name;
         return read_contents(
@@ -959,9 +955,21 @@ fn path_and_value(key: Key, text: &str) -> String {
     format!("{} = \"{}\"", key.path(), text.trim())
 }
 
+/// Lists the keys a table at a time, one table to a line.
 fn unknown_key(path: &str) -> String {
-    let all: Vec<_> = KEYS.iter().map(|k| k.path()).collect();
-    format!("unknown key {path}; the keys are: {}", all.join(", "))
+    let mut tables: Vec<(&str, Vec<&str>)> = Vec::new();
+    for k in KEYS {
+        let (table, name) = k.path().split_once('.').unwrap_or(("", k.path()));
+        match tables.last_mut() {
+            Some((t, names)) if *t == table => names.push(name),
+            _ => tables.push((table, vec![name])),
+        }
+    }
+    let mut out = format!("unknown key {path}; the keys are");
+    for (table, names) in tables {
+        out += &format!("\n  {table}: {}", names.join(", "));
+    }
+    out
 }
 
 #[cfg(test)]
