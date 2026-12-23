@@ -10,7 +10,30 @@ use crate::input::{self, Changes, Key, Spec};
 use crate::report::{self, Row, System, aligned, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
-use backsight_core::{Quantity, Solution};
+use backsight_core::{Quantity, Solution, Status};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The exit status under `--strict` when a result fails its own check. 1 is
+/// an error and 2 a mistake in the command line, so this is 3.
+pub const FAILED_CHECK_STATUS: u8 = 3;
+
+static FAILED_CHECK: AtomicBool = AtomicBool::new(false);
+
+/// Notes, under `--strict`, that the result failed its own check, so that
+/// the program exits with [`FAILED_CHECK_STATUS`] once it has printed.
+pub fn fail_check() {
+    FAILED_CHECK.store(true, Ordering::Relaxed);
+}
+
+pub fn check_failed() -> bool {
+    FAILED_CHECK.load(Ordering::Relaxed)
+}
+
+/// Whether a solved status fails the solve's own check: the data
+/// contradicts itself, or leaves an answer too vague to rely on.
+pub fn fails_check(status: Status) -> bool {
+    matches!(status, Status::Inconsistent | Status::WeaklyDetermined)
+}
 
 /// What a command adds to the user's inputs.
 #[derive(Clone, Debug, Default)]
@@ -98,6 +121,9 @@ pub fn solved<T>(
     let problem = built.problem();
     let solution = problem.solve().map_err(report::error)?;
     report::require_determined(&spec, &solution)?;
+    if inputs.strict && fails_check(solution.status()) {
+        fail_check();
+    }
     let mut answers = Vec::new();
     for a in asks {
         let answer = a.answer(&solution)?;
@@ -151,6 +177,9 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
     if inputs.units == System::Metric {
         words.push("--units".into());
         words.push("metric".into());
+    }
+    if inputs.strict {
+        words.push("--strict".into());
     }
     words.join(" ") + "\n"
 }
@@ -542,4 +571,20 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
         out.push('\n');
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_doubtful_fits_fail_the_strict_check() {
+        assert!(fails_check(Status::Inconsistent));
+        assert!(fails_check(Status::WeaklyDetermined));
+        for good in [Status::Determined, Status::Overdetermined] {
+            assert!(!fails_check(good), "{good:?}");
+        }
+        // Distinct from an error (1) and a usage mistake (2, from clap).
+        assert_eq!(FAILED_CHECK_STATUS, 3);
+    }
 }
