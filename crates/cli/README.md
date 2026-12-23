@@ -163,7 +163,7 @@ look_angle = "5deg"      # uphill positive
 temperature      = "41F"
 station_pressure = "25.10inHg"   # actual pressure where you stand
 # or: sea_level_pressure = "30.02inHg" with altitude = "4500ft"
-humidity         = "30%"
+humidity         = "30%"         # or a fraction: "0.3"
 
 [wind]                    # the same over the whole range
 speed = "10mph"

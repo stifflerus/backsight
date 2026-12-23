@@ -187,7 +187,18 @@ pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
 fn unit_for(unit_text: &str, dim: Dim, whole: &str) -> Result<Option<&'static Unit>, String> {
     if unit_text.is_empty() {
         return match dim {
-            Dim::Bc | Dim::Fraction => Ok(None),
+            Dim::Bc => Ok(None),
+            // A bare 1 could be 1 % or all of it: never guess.
+            // A bare humidity is a fraction, 0.78 for 78%. A bare number
+            // above 1 is surely a percentage missing its sign: say so.
+            Dim::Fraction => match number_and_unit(whole) {
+                Ok((n, _)) if n > 1.0 => Err(format!(
+                    "\"{whole}\": a bare humidity is a fraction from 0 to 1; \
+                     did you mean {}%?",
+                    plain(n)
+                )),
+                _ => Ok(None),
+            },
             _ => Err(format!(
                 "\"{whole}\" has no unit: a {} needs one ({})",
                 dim.name(),
@@ -429,6 +440,31 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown unit")
         );
+    }
+
+    #[test]
+    fn a_bare_humidity_is_a_fraction_up_to_1() {
+        // 0.78 and 78% are the same.
+        close(parse("0.78", Dim::Fraction).unwrap().si, 0.78);
+        close(parse("78%", Dim::Fraction).unwrap().si, 0.78);
+        close(parse("1", Dim::Fraction).unwrap().si, 1.0);
+        close(parse("0", Dim::Fraction).unwrap().si, 0.0);
+        close(
+            parse("0.5+-0.05", Dim::Fraction).unwrap().sigma.unwrap(),
+            0.05,
+        );
+        // Above 1, a missing % sign is the likely mistake.
+        let e = parse("50", Dim::Fraction).unwrap_err();
+        assert_eq!(
+            e,
+            "\"50\": a bare humidity is a fraction from 0 to 1; did you mean 50%?"
+        );
+        assert!(
+            parse("1.5", Dim::Fraction)
+                .unwrap_err()
+                .contains("did you mean 1.5%?")
+        );
+        close(parse("50%+-5", Dim::Fraction).unwrap().sigma.unwrap(), 0.05);
     }
 
     #[test]
