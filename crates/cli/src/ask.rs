@@ -39,8 +39,8 @@ impl Ask {
     pub fn parse(text: &str, system: System) -> Result<Ask, String> {
         let usage = || {
             format!(
-                "--ask \"{text}\": write a question as MEASURE [UNIT] at WHERE, like \
-                 \"distance yd at far zero\" or \"elevation moa at 600yd\""
+                "--ask \"{text}\": write a question as MEASURE [UNIT] at WHERE\n  \
+                 for example \"distance yd at far zero\" or \"elevation moa at 600yd\""
             )
         };
         let (what, at) = crate::input::split_at_word(text).ok_or_else(usage)?;

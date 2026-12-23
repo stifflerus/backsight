@@ -106,9 +106,9 @@ Zeroed at 100 yd (tikka.toml:4)
   far zero       100 yd  ±56
   highest point   88 yd  ±7    0.04 in above the line of sight
 
-  The highest point is only 0.04 in (±0.32) above the line of sight, so within the
-  uncertainty the bullet may only touch it, or not reach it, and where it
-  crosses is not well defined. A farther zero gives clear crossings.
+  The highest point is only 0.04 in (±0.32) above the line of sight.
+  So the bullet may only touch the line, or not reach it at all.
+  Where it crosses is not well defined. A farther zero gives clear crossings.
 
 Moved to 200 yd: dial up 0.47 mil  ±0.10   (1.6 moa)
   near zero       37 yd  ±3
@@ -215,10 +215,11 @@ Unknowns need somewhere for the solver to start: 800 m/s, a typical BC for the d
 
 ## When the solver refuses
 
-Every command counts a combination as free when the data cannot pin it down, including when it pins it down so loosely that a quantity's uncertainty is wider than its whole valid range. Each free combination comes with what would fix it:
+Every command counts a combination as free when the data cannot pin it down, including when it pins it down so loosely that a quantity's uncertainty is wider than its whole valid range. Each unknown involved comes with what would fix it:
 
 ```
-Free         1 (one combination, involving BC, head/tailwind)
-             give load.bc, or observe at more distances
-             give a wind, use @calm, or observe windage
+error: 1 free, but this command needs 0
+Free             what would fix it
+  BC             give load.bc, or observe at more distances
+  head/tailwind  give a wind, use @calm, or observe windage
 ```
