@@ -255,6 +255,25 @@ fn units_must_be_imperial_or_metric() {
     std_run("units", "solve", &["--units", "furlong"]).fails_with("possible values");
 }
 
+#[test]
+fn output_cut_short_exits_quietly() {
+    // The reading end is closed before the table is solved, so the first
+    // write fails as it would after `| head -3` has read its lines.
+    let d = dir("broken-pipe", &[]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_backsight"))
+        .args(["table", "tikka.toml", "eldm-140.toml", "@std"])
+        .current_dir(&d)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let o = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.is_empty(), "{err}");
+    assert!(o.status.success(), "{:?}", o.status);
+}
+
 // ---- dope, zero, mpbr ----
 
 #[test]
