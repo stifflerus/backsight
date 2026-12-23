@@ -40,6 +40,9 @@ Options for every command but `presets`:
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
+| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an inconsistent or weakly determined fit, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
+
+Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
 
 Options for `solve`:
 

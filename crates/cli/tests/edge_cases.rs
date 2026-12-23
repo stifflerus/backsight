@@ -707,6 +707,41 @@ fn shell_words(line: &str) -> Vec<String> {
     words
 }
 
+#[test]
+fn strict_exits_3_when_the_result_fails_its_own_check() {
+    let code = |test: &str, command: &str, rest: &[&str]| {
+        let d = dir(test, &[]);
+        let mut args = vec![command, "tikka.toml", "eldm-140.toml"];
+        args.extend_from_slice(rest);
+        let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
+            .args(&args)
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    };
+    // An elevation that misses the zero is inconsistent: printed either way,
+    // but only --strict says so in the exit status.
+    let wrong = ["@std", "--set", "rifle.elevation=2mil"];
+    let (plain, out) = code("strict", "solve", &wrong);
+    assert_eq!(plain, Some(0));
+    assert!(out.starts_with("Inconsistent"), "{out}");
+    let (strict, out) = code("strict", "solve", &[&wrong[..], &["--strict"]].concat());
+    assert_eq!(strict, Some(3));
+    assert!(out.starts_with("Inconsistent"), "{out}");
+    // Recipes too.
+    let dope = [&wrong[..], &["--at", "300yd", "--strict"]].concat();
+    assert_eq!(code("strict", "dope", &dope).0, Some(3));
+    // A good fit passes.
+    assert_eq!(code("strict", "solve", &["@std", "--strict"]).0, Some(0));
+    // check fails it when unknowns are left free: here, all the weather.
+    assert_eq!(code("strict", "check", &["--strict"]).0, Some(3));
+    assert_eq!(code("strict", "check", &["@std", "--strict"]).0, Some(0));
+}
+
 // ---- --set, --free and --drop ----
 
 #[test]
