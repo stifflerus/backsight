@@ -643,3 +643,40 @@ fn std_is_the_three_presets() {
     let r = run(&d, &["check", "rifle.toml", "load.toml", "@std", "@icao"]);
     assert!(!r.ok && r.err.contains("(@std)"), "{}", r.err);
 }
+
+#[test]
+fn check_reports_a_missing_drag_model() {
+    let d = dir("nodrag", &[("rifle.toml", RIFLE)]);
+    let r = run(&d, &["check", "rifle.toml", "@std"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(r.out.contains("Missing      load.drag"), "{}", r.out);
+    assert!(
+        r.out
+            .contains("Unknown      muzzle velocity, BC, elevation, azimuth"),
+        "{}",
+        r.out
+    );
+    let r = run(
+        &d,
+        &[
+            "check",
+            "rifle.toml",
+            "@std",
+            "--set",
+            "load.velocity=2710 fps",
+            "--set",
+            "load.bc=0.3",
+        ],
+    );
+    assert!(
+        r.out.contains("Free         0, once load.drag is given"),
+        "{}",
+        r.out
+    );
+    let r = run(&d, &["solve", "rifle.toml", "@std"]);
+    assert!(
+        !r.ok && r.err.contains("load.drag is not given"),
+        "{}",
+        r.err
+    );
+}

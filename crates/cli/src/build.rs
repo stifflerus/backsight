@@ -80,6 +80,8 @@ pub struct Label {
 /// A problem ready for the solver, owning everything it borrows.
 pub struct Built {
     pub drag: DragModel,
+    /// Whether the drag model was given, rather than assumed for `check`.
+    pub drag_given: bool,
     pub given: Vec<Given>,
     pub unknowns: Vec<Unknown<f64>>,
     pub observations: Vec<Observation<f64>>,
@@ -197,12 +199,21 @@ pub fn measure(o: Observed) -> Measure {
 }
 
 pub fn build(spec: &Spec) -> Result<Built, String> {
-    let drag = match spec.given.get(&Key::Drag) {
+    if !spec.given.contains_key(&Key::Drag) {
+        return Err("load.drag is not given: say G1 or G7".into());
+    }
+    build_for_check(spec)
+}
+
+/// Builds even without a drag model, assuming G7, so that `check` can say
+/// what else is given and missing. [`Built::drag_given`] says which.
+pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
+    let (drag, drag_given) = match spec.given.get(&Key::Drag) {
         Some(Entry {
             value: crate::input::Parsed::Drag(d),
             ..
-        }) => *d,
-        _ => return Err("load.drag is not given: say G1 or G7".into()),
+        }) => (*d, true),
+        _ => (DragModel::G7, false),
     };
     let mut values = [0.0; Quantity::COUNT];
     let mut given_list = Vec::new();
@@ -278,6 +289,7 @@ pub fn build(spec: &Spec) -> Result<Built, String> {
     let tail = values[Quantity::TailwindMps as usize];
     Ok(Built {
         drag,
+        drag_given,
         given: given_list,
         unknowns,
         observations,

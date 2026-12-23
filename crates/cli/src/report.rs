@@ -275,6 +275,12 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         .filter(|&(i, _)| built.is_open(i))
         .map(|(_, u)| name_of(u.quantity))
         .collect();
+    if !built.drag_given {
+        let _ = writeln!(
+            out,
+            "Missing      load.drag: say G1 or G7; nothing can be solved without it"
+        );
+    }
     let _ = writeln!(
         out,
         "Unknown      {}",
@@ -298,8 +304,10 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         priors,
         if priors == 1 { "" } else { "s" }
     );
-    if a.free_count() == 0 {
+    if a.free_count() == 0 && built.drag_given {
         let _ = writeln!(out, "Free         0: ready to solve");
+    } else if a.free_count() == 0 {
+        let _ = writeln!(out, "Free         0, once load.drag is given");
     } else {
         let free: Vec<_> = (0..a.unknowns)
             .filter(|&i| a.is_free(i))

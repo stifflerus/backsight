@@ -205,7 +205,7 @@ fn run(cli: Cli) -> Result<String, String> {
         Command::Check(inputs) => {
             let changes = commands::changes(&inputs, &commands::Plan::default());
             let spec = input::gather(&inputs.files, &changes)?;
-            let built = build::build(&spec)?;
+            let built = build::build_for_check(&spec)?;
             let analysis = built.problem().analyse().map_err(report::error)?;
             Ok(report::check(&spec, &built, &analysis))
         }
