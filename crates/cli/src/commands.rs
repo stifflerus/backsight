@@ -125,7 +125,12 @@ pub fn solved<T>(
         return Err("a question involving energy needs load.mass".into());
     }
     let problem = built.problem();
-    let solution = problem.solve().map_err(report::error)?;
+    let solution = problem.solve().map_err(|e| match e {
+        backsight_core::Error::NotReached => {
+            report::unreached(inputs.units, &built).unwrap_or_else(|| report::error(e))
+        }
+        _ => report::error(e),
+    })?;
     report::require_determined(&spec, &solution)?;
     if inputs.strict && fails_check(solution.status()) {
         fail_check();
@@ -530,9 +535,21 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
     solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
-        for (label, i) in [("transonic (mach 1.2)", 4), ("subsonic (mach 1.0)", 6)] {
+        let muzzle = run
+            .solution
+            .shot()
+            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::Time(0.0)))
+            .map_err(report::error)?;
+        for (label, i, mach) in [
+            ("transonic (mach 1.2)", 4, 1.2),
+            ("subsonic (mach 1.0)", 6, 1.0),
+        ] {
             let (value, rest) = run.answers[i].0.format(&run.answers[i].1);
             let note = match run.answers[i].1 {
+                // More flight time would not help a bullet that starts slower.
+                Answer::Never if muzzle.mach <= mach => {
+                    format!("starts below it, at mach {}", fixed(muzzle.mach, 2))
+                }
                 Answer::Never => "not within settings.max_time".into(),
                 _ => {
                     let (t, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
