@@ -44,7 +44,7 @@ impl System {
         }
     }
 
-    fn observed_unit(self, o: Observed) -> (&'static str, usize) {
+    pub fn observed_unit(self, o: Observed) -> (&'static str, usize) {
         let imperial = self == System::Imperial;
         match o {
             Observed::Elevation | Observed::Windage => ("mil", 2),
@@ -55,6 +55,15 @@ impl System {
             Observed::Time => ("s", 3),
             Observed::Energy if imperial => ("ft-lb", 0),
             Observed::Energy => ("J", 0),
+            Observed::Distance => (self.distance(), 0),
+        }
+    }
+
+    /// The unit for small heights, such as a vital zone.
+    pub fn small_length(self) -> &'static str {
+        match self {
+            System::Imperial => "in",
+            System::Metric => "cm",
         }
     }
 
@@ -63,7 +72,7 @@ impl System {
     }
 }
 
-fn unit_label(unit: &str) -> &str {
+pub fn unit_label(unit: &str) -> &str {
     match unit {
         "lb/in2" => "lb/in²",
         "F" => "°F",
@@ -74,7 +83,7 @@ fn unit_label(unit: &str) -> &str {
 }
 
 /// A quantity's value, and its uncertainty if given, in display units.
-fn format_quantity(system: System, q: Quantity, value: f64, sigma: Option<f64>) -> String {
+pub fn format_quantity(system: System, q: Quantity, value: f64, sigma: Option<f64>) -> String {
     let (unit, places) = system.unit(q);
     let mut shown = value;
     let mut suffix = "";
@@ -121,11 +130,27 @@ fn split_quantity(system: System, q: Quantity, value: f64, sigma: f64) -> (Strin
     }
 }
 
-pub fn describe_label(system: System, l: &Label) -> String {
-    let at = match l.at {
+/// A point on the trajectory, in words.
+pub fn describe_at(system: System, at: At) -> String {
+    let height = |h: f64| {
+        let u = system.small_length();
+        format!("{} {u}", fixed(to_unit(h, u), 1))
+    };
+    match at {
         At::DistanceM(d) => system.format_distance(d),
         At::TimeS(t) => format!("{t:.3} s"),
-    };
+        At::Highest => "the highest point".into(),
+        At::Apex => "the apex".into(),
+        At::NearZero => "the near zero".into(),
+        At::FarZero => "the far zero".into(),
+        At::Mach(m) => format!("mach {m}"),
+        At::RisingTo(h) => format!("rising to {}", height(h)),
+        At::FallingTo(h) => format!("falling to {}", height(h)),
+    }
+}
+
+pub fn describe_label(system: System, l: &Label) -> String {
+    let at = describe_at(system, l.at);
     let what = if l.zero {
         format!(
             "zero ({})",
@@ -220,7 +245,18 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
     };
     for key in [Key::Drag, Key::Zero, Key::Mass, Key::Step, Key::MaxTime] {
         if let Some(e) = spec.given.get(&key) {
-            given(format!("{} \"{}\" ({})", key.path(), e.text, e.source));
+            let part = match (key, spec.drop_zero_height, spec.drop_zero_windage) {
+                (Key::Zero, true, true) => continue,
+                (Key::Zero, true, false) => ", windage only",
+                (Key::Zero, false, true) => ", height only",
+                _ => "",
+            };
+            given(format!(
+                "{} \"{}\" ({}{part})",
+                key.path(),
+                e.text,
+                e.source
+            ));
         }
     }
     for g in &built.given {
@@ -263,19 +299,14 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         if priors == 1 { "" } else { "s" }
     );
     if a.free_count() == 0 {
-        let _ = writeln!(out, "Free         0: ready for solve and table");
+        let _ = writeln!(out, "Free         0: ready to solve");
     } else {
         let free: Vec<_> = (0..a.unknowns)
             .filter(|&i| a.is_free(i))
             .map(|i| built.unknowns[i].quantity)
             .collect();
-        free_lines(
-            &mut out,
-            a.free_count(),
-            &free,
-            spec.given.contains_key(&Key::Zero),
-        );
-        let _ = writeln!(out, "             solve and table need 0 free");
+        free_lines(&mut out, a.free_count(), &free, spec.zeroed());
+        let _ = writeln!(out, "             every command but check needs 0 free");
     }
     out
 }
@@ -315,7 +346,7 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
         .collect();
     let count = solution.estimates().len() - solution.rank();
     let mut out = format!("{count} free, but this command needs 0\n");
-    free_lines(&mut out, count, &free, spec.given.contains_key(&Key::Zero));
+    free_lines(&mut out, count, &free, spec.zeroed());
     Err(out.trim_end().to_string())
 }
 
@@ -350,6 +381,42 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// The answers to `--ask` questions, aligned.
+pub fn answers(system: System, answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
+    let mut out = String::new();
+    if answered.is_empty() {
+        return out;
+    }
+    let rows: Vec<_> = answered
+        .iter()
+        .map(|(q, a)| {
+            let (value, rest) = q.format(*a);
+            (q.describe(system), value, rest, String::new())
+        })
+        .collect();
+    let _ = writeln!(out, "\n  answers");
+    for line in aligned(&rows).lines() {
+        let _ = writeln!(out, "  {line}");
+    }
+    out
+}
+
+/// A row of a report: label, value, unit and uncertainty, and a note.
+pub type Row = (String, String, String, String);
+
+/// Rows with each column lined up.
+pub fn aligned(rows: &[Row]) -> String {
+    let width =
+        |f: fn(&Row) -> &String| rows.iter().map(|r| f(r).chars().count()).max().unwrap_or(0);
+    let (w0, w1, w2) = (width(|r| &r.0), width(|r| &r.1), width(|r| &r.2));
+    let mut out = String::new();
+    for (label, value, rest, note) in rows {
+        let line = format!("  {label:w0$}  {value:>w1$} {rest:w2$}   {note}");
+        let _ = writeln!(out, "{}", line.trim_end());
+    }
+    out
+}
+
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
@@ -368,7 +435,7 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
     for (e, (value, rest)) in estimates.iter().zip(&parts) {
         let _ = writeln!(
             out,
-            "  {:width$}  {value:>value_width$}  {rest}{}",
+            "  {:width$}  {value:>value_width$} {rest}{}",
             name_of(e.quantity),
             if e.weak { "  (weak)" } else { "" }
         );
@@ -448,7 +515,7 @@ impl Column {
         let unit = match parts.next() {
             None => system.observed_unit(what).0.to_string(),
             Some(u) => {
-                crate::units::parse(&format!("1 {u}"), dim_of(what))
+                crate::units::parse(&format!("1 {u}"), what.dim())
                     .map_err(|e| format!("column \"{text}\": {e}"))?;
                 u.to_string()
             }
@@ -468,20 +535,13 @@ impl Column {
             Observed::Velocity => "velocity",
             Observed::Time => "time",
             Observed::Energy => "energy",
+            Observed::Distance => "distance",
         };
         format!("{name} {}", self.unit)
     }
 
     fn measure(&self) -> Measure {
-        match self.what {
-            Observed::Elevation => Measure::ElevationCorrectionRad,
-            Observed::Windage => Measure::WindageCorrectionRad,
-            Observed::Height => Measure::HeightM,
-            Observed::Right => Measure::WindageM,
-            Observed::Velocity => Measure::SpeedMps,
-            Observed::Time => Measure::TimeS,
-            Observed::Energy => Measure::EnergyJ,
-        }
+        crate::build::measure(self.what)
     }
 
     /// Whether to show the uncertainty in a text table.
@@ -498,24 +558,17 @@ impl Column {
     }
 
     fn places(&self) -> usize {
-        match self.unit.to_lowercase().as_str() {
-            "mil" | "mrad" => 2,
-            "moa" | "in" | "cm" => 1,
-            "s" | "sec" => 3,
-            "ms" => 1,
-            _ => 0,
-        }
+        places(&self.unit)
     }
 }
 
-fn dim_of(o: Observed) -> crate::units::Dim {
-    use crate::units::Dim;
-    match o {
-        Observed::Elevation | Observed::Windage => Dim::Angle,
-        Observed::Height | Observed::Right => Dim::Length,
-        Observed::Velocity => Dim::Speed,
-        Observed::Time => Dim::Time,
-        Observed::Energy => Dim::Energy,
+/// Decimals to show a value in a unit with.
+pub fn places(unit: &str) -> usize {
+    match unit.to_lowercase().as_str() {
+        "mil" | "mrad" => 2,
+        "moa" | "in" | "cm" | "m/s" | "mph" | "km/h" | "ms" => 1,
+        "s" | "sec" => 3,
+        _ => 0,
     }
 }
 
@@ -640,7 +693,7 @@ pub fn table(
 }
 
 /// A number to fixed places, never shown as "-0.00".
-fn fixed(v: f64, places: usize) -> String {
+pub fn fixed(v: f64, places: usize) -> String {
     let text = format!("{v:.places$}");
     match text.strip_prefix('-') {
         Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string(),

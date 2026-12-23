@@ -403,3 +403,232 @@ fn a_misread_observation_is_inconsistent() {
         r.out
     );
 }
+
+/// The words of a command line as `--explain` prints it: plain words and
+/// double-quoted ones with backslash escapes.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = line.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if quoted => word.extend(chars.next()),
+            ' ' if !quoted => words.push(std::mem::take(&mut word)),
+            c => word.push(c),
+        }
+    }
+    words.push(word);
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+/// The number after `label` on its line of output.
+fn number_after(out: &str, label: &str) -> f64 {
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with(label))
+        .unwrap_or_else(|| panic!("no line starting {label:?} in\n{out}"));
+    line.trim_start()[label.len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap_or_else(|_| panic!("no number after {label:?} in {line:?}"))
+}
+
+const BASE: [&str; 5] = ["rifle.toml", "load.toml", "@level", "@calm", "@icao"];
+
+fn args<'a>(head: &[&'a str], tail: &[&'a str]) -> Vec<&'a str> {
+    [head, &BASE[..], tail].concat()
+}
+
+#[test]
+fn zero_crossings_match_the_core_library() {
+    let d = dir("zero", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(
+        &d,
+        &args(
+            &["solve"],
+            &[
+                "--set",
+                "rifle.zero=200 yd",
+                "--ask",
+                "distance mm at near zero",
+                "--ask",
+                "distance mm at far zero",
+                "--ask",
+                "height mm at highest",
+            ],
+        ),
+    );
+    assert!(r.ok, "{}", r.err);
+    let mut s = truth();
+    s.elevation_rad = s.zero_elevation(units::yards(200.0), 0.0).unwrap();
+    let mut f = s.fly().unwrap();
+    let near = f.advance_to(Event::RisingThroughSight).unwrap();
+    let top = f.advance_to(Event::MaxOrdinate).unwrap();
+    let far = f.advance_to(Event::FallingThroughSight).unwrap();
+    let mm = |m: f64| m * 1000.0;
+    let near_mm = number_after(&r.out, "distance at the near zero");
+    assert!((near_mm - mm(near.position_m.x)).abs() <= 2.0, "{near_mm}");
+    let far_mm = number_after(&r.out, "distance at the far zero");
+    assert!((far_mm - mm(far.position_m.x)).abs() <= 2.0, "{far_mm}");
+    let top_mm = number_after(&r.out, "height at the highest point");
+    assert!((top_mm - mm(top.position_m.y)).abs() <= 1.0, "{top_mm}");
+
+    // The zero command reports the same, with --move giving the new zero.
+    let r = run(&d, &args(&["zero"], &["--move", "200 yd"]));
+    assert!(r.ok, "{}", r.err);
+    let moved = &r.out[r.out.find("Moved to 200 yd").unwrap()..];
+    let near_yd = number_after(moved, "near zero");
+    assert!(
+        (near_yd - near.position_m.x / 0.9144).abs() <= 0.6,
+        "{moved}"
+    );
+    assert!(number_after(moved, "far zero") == 200.0, "{moved}");
+    // The 100 yd zero barely clears the line of sight, and says so.
+    assert!(r.out.contains("may not exist"), "{}", r.out);
+    assert!(r.out.contains("dial up 0.47 mil"), "{}", r.out);
+}
+
+#[test]
+fn mpbr_keeps_the_bullet_in_the_zone() {
+    let d = dir("mpbr", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(&d, &args(&["mpbr"], &["--vital", "8 in"]));
+    assert!(r.ok, "{}", r.err);
+    assert!(r.out.contains("dropped     rifle.zero.height"), "{}", r.out);
+    let zero_yd = number_after(&r.out, "zero at");
+    let mpbr_yd = number_after(&r.out, "MPBR");
+    assert!(r.out.contains("near limit     muzzle"), "{}", r.out);
+
+    // Zeroed where it says, the bullet peaks 4 in up and is 4 in down at the MPBR.
+    let mut s = truth();
+    s.elevation_rad = s.zero_elevation(units::yards(zero_yd), 0.0).unwrap();
+    let top = s.fly().unwrap().advance_to(Event::MaxOrdinate).unwrap();
+    let low = s.at_distance(units::yards(mpbr_yd)).unwrap();
+    // The zero is rounded to 1 yd, which moves the peak by about 0.05 in.
+    assert!((top.position_m.y - units::inches(4.0)).abs() < units::inches(0.1));
+    assert!((low.position_m.y + units::inches(4.0)).abs() < units::inches(0.3));
+
+    // The explained command gives the same answers.
+    let e = run(&d, &args(&["mpbr"], &["--vital", "8 in", "--explain"]));
+    let words = shell_words(&e.out);
+    assert_eq!(&words[..2], ["backsight", "solve"]);
+    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let r = run(&d, &words);
+    assert!(r.ok, "{}", r.err);
+    assert_eq!(number_after(&r.out, "distance at the far zero"), zero_yd);
+    assert_eq!(
+        number_after(&r.out, "distance at falling to -4.0 in"),
+        mpbr_yd
+    );
+}
+
+#[test]
+fn every_recipe_explains_itself() {
+    let d = dir("explain", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    for (head, tail) in [
+        (vec!["dope"], vec!["--at", "650 yd"]),
+        (vec!["zero"], vec!["--move", "200 yd"]),
+        (vec!["events"], vec![]),
+        (
+            vec!["fit", "velocity"],
+            vec!["--observe", "velocity 2600 fps at 100 yd"],
+        ),
+    ] {
+        let e = run(&d, &args(&head, &[&tail[..], &["--explain"]].concat()));
+        assert!(e.ok, "{head:?}: {}", e.err);
+        for line in e.out.lines() {
+            let words = shell_words(line);
+            assert_eq!(&words[..2], ["backsight", "solve"], "{line}");
+            let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+            let r = run(&d, &words);
+            assert!(r.ok, "{line}: {}", r.err);
+        }
+    }
+}
+
+#[test]
+fn dope_matches_the_core_library() {
+    let d = dir("dope", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(&d, &args(&["dope"], &["--at", "650 yd", "--at", "1000 yd"]));
+    assert!(r.ok, "{}", r.err);
+    let t = truth();
+    for (yards, block) in [(650.0, "650 yd"), (1000.0, "1000 yd")] {
+        let at = &r.out[r.out.find(&format!("\n{block}\n")).unwrap() + 1..];
+        let up = number_after(at, "up");
+        assert!((up - drop_mil(&t, yards)).abs() < 0.006, "{up} at {yards}");
+    }
+}
+
+#[test]
+fn an_observation_at_an_event_is_data() {
+    // Where the bullet went subsonic is enough to fit the BC.
+    let t = truth();
+    let subsonic = t
+        .fly()
+        .unwrap()
+        .advance_to(Event::MachBelow(1.0))
+        .unwrap()
+        .position_m
+        .x;
+    let d = dir("event", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let seen = format!("distance {:.3} m +- 5 m at subsonic", subsonic);
+    let r = run(&d, &args(&["fit", "bc"], &["--observe", &seen]));
+    assert!(r.ok, "{}", r.err);
+    let bc = number_after(&r.out, "fitted       BC");
+    assert!((bc - 0.315).abs() < 0.002, "{}", r.out);
+
+    let r = run(
+        &d,
+        &args(&["solve"], &["--observe", "distance 900 yd at 900 yd"]),
+    );
+    assert!(!r.ok && r.err.contains("says nothing"), "{}", r.err);
+    let r = run(&d, &args(&["solve"], &["--ask", "distance at the moon"]));
+    assert!(
+        !r.ok && r.err.contains("not a point on the trajectory"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn drop_removes_constraints() {
+    let d = dir("drop", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(&d, &args(&["check"], &["--drop", "rifle.zero.height"]));
+    assert!(
+        r.out
+            .contains("rifle.zero \"100 yd\" (rifle.toml:3, windage only)"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("Free         1 (involving elevation)"),
+        "{}",
+        r.out
+    );
+    let r = run(&d, &args(&["check"], &["--drop", "rifle.zero"]));
+    assert!(!r.out.contains("rifle.zero \""), "{}", r.out);
+    assert!(r.out.contains("Free         2"), "{}", r.out);
+    // Below the line of sight all the way, there are no crossings.
+    let r = run(
+        &d,
+        &args(
+            &["events"],
+            &[
+                "--drop",
+                "rifle.zero.height",
+                "--set",
+                "rifle.elevation=0.5 mil",
+            ],
+        ),
+    );
+    assert!(r.ok, "{}", r.err);
+    assert!(
+        r.out.contains("never rises above the line of sight"),
+        "{}",
+        r.out
+    );
+}

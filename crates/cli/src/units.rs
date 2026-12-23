@@ -151,7 +151,7 @@ pub struct Value {
 }
 
 /// Splits `"2710 fps"` or `"2710fps"` into the number and the unit text.
-fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
+pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
     let text = text.trim();
     let end = text
         .char_indices()

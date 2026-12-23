@@ -167,6 +167,35 @@ fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
     })
 }
 
+/// The solver's event for a point on the trajectory.
+pub fn event(at: At) -> Event<f64> {
+    match at {
+        At::DistanceM(d) => Event::Distance(d),
+        At::TimeS(t) => Event::Time(t),
+        At::Highest => Event::MaxOrdinate,
+        At::Apex => Event::Apex,
+        At::NearZero => Event::RisingThroughSight,
+        At::FarZero => Event::FallingThroughSight,
+        At::Mach(m) => Event::MachBelow(m),
+        At::RisingTo(h) => Event::RisingToHeight(h),
+        At::FallingTo(h) => Event::FallingToHeight(h),
+    }
+}
+
+/// The solver's measure for what was observed.
+pub fn measure(o: Observed) -> Measure {
+    match o {
+        Observed::Elevation => Measure::ElevationCorrectionRad,
+        Observed::Windage => Measure::WindageCorrectionRad,
+        Observed::Height => Measure::HeightM,
+        Observed::Right => Measure::WindageM,
+        Observed::Velocity => Measure::SpeedMps,
+        Observed::Time => Measure::TimeS,
+        Observed::Energy => Measure::EnergyJ,
+        Observed::Distance => Measure::DistanceM,
+    }
+}
+
 pub fn build(spec: &Spec) -> Result<Built, String> {
     let drag = match spec.given.get(&Key::Drag) {
         Some(Entry {
@@ -194,6 +223,15 @@ pub fn build(spec: &Spec) -> Result<Built, String> {
         }
     }
 
+    // Elevation starts where it would be for a 100 m zero, so that events
+    // such as the highest point exist from the first calculation.
+    if given(spec, Quantity::ElevationRad)?.is_none() {
+        let v = |q: Quantity| values[q as usize];
+        let time = 100.0 / v(Quantity::MuzzleVelocityMps).max(100.0);
+        values[Quantity::ElevationRad as usize] =
+            (v(Quantity::SightHeightM) + 0.5 * 9.806_65 * time * time) / 100.0;
+    }
+
     let mut notes = Vec::new();
     if spec.given.contains_key(&Key::Altitude) && !spec.given.contains_key(&Key::SeaLevelPressure) {
         notes.push(
@@ -205,10 +243,13 @@ pub fn build(spec: &Spec) -> Result<Built, String> {
     let mut labels = Vec::new();
     if let Some(zero) = spec.given.get(&Key::Zero) {
         let d = zero.number().si;
-        for (measure, observed) in [
-            (Measure::HeightM, Observed::Height),
-            (Measure::WindageM, Observed::Right),
+        for (measure, observed, dropped) in [
+            (Measure::HeightM, Observed::Height, spec.drop_zero_height),
+            (Measure::WindageM, Observed::Right, spec.drop_zero_windage),
         ] {
+            if dropped {
+                continue;
+            }
             observations.push(Observation::new(Event::Distance(d), measure, 0.0));
             labels.push(Label {
                 observed,
@@ -219,20 +260,10 @@ pub fn build(spec: &Spec) -> Result<Built, String> {
         }
     }
     for o in &spec.observations {
-        let at = match o.at {
-            At::DistanceM(d) => Event::Distance(d),
-            At::TimeS(t) => Event::Time(t),
-        };
-        let measure = match o.observed {
-            Observed::Elevation => Measure::ElevationCorrectionRad,
-            Observed::Windage => Measure::WindageCorrectionRad,
-            Observed::Height => Measure::HeightM,
-            Observed::Right => Measure::WindageM,
-            Observed::Velocity => Measure::SpeedMps,
-            Observed::Time => Measure::TimeS,
-            Observed::Energy => Measure::EnergyJ,
-        };
-        let mut obs = Observation::new(at, measure, o.value.si);
+        if o.observed == Observed::Energy && !spec.given.contains_key(&Key::Mass) {
+            return Err(format!("{}: an observed energy needs load.mass", o.source));
+        }
+        let mut obs = Observation::new(event(o.at), measure(o.observed), o.value.si);
         obs.sigma = o.value.sigma;
         observations.push(obs);
         labels.push(Label {
@@ -309,5 +340,10 @@ impl Built {
     /// Whether unknown `i` is a free quantity rather than a prior.
     pub fn is_open(&self, i: usize) -> bool {
         self.unknowns[i].prior.is_none()
+    }
+
+    /// The value a quantity has before solving: given, or where it starts.
+    pub fn value(&self, q: Quantity) -> f64 {
+        self.values[q as usize]
     }
 }

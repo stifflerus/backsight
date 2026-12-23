@@ -13,9 +13,14 @@ use toml::Spanned;
 /// Where a fact came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    File { path: String, line: usize },
+    File {
+        path: String,
+        line: usize,
+    },
     Preset(&'static str),
     Set,
+    /// A command-line option or a command's recipe, such as `--observe` or `mpbr`.
+    Flag(String),
 }
 
 impl fmt::Display for Source {
@@ -24,6 +29,7 @@ impl fmt::Display for Source {
             Source::File { path, line } => write!(f, "{path}:{line}"),
             Source::Preset(name) => write!(f, "@{name}"),
             Source::Set => f.write_str("--set"),
+            Source::Flag(name) => f.write_str(name),
         }
     }
 }
@@ -188,6 +194,7 @@ pub enum Observed {
     Velocity,
     Time,
     Energy,
+    Distance,
 }
 
 impl Observed {
@@ -200,25 +207,120 @@ impl Observed {
             Observed::Velocity => "velocity",
             Observed::Time => "time",
             Observed::Energy => "energy",
+            Observed::Distance => "distance",
         }
     }
 
-    fn dim(self) -> Dim {
+    pub fn from_name(name: &str) -> Option<Observed> {
+        OBSERVED.into_iter().find(|o| o.name() == name)
+    }
+
+    pub fn dim(self) -> Dim {
         match self {
             Observed::Elevation | Observed::Windage => Dim::Angle,
             Observed::Height | Observed::Right => Dim::Length,
             Observed::Velocity => Dim::Speed,
             Observed::Time => Dim::Time,
             Observed::Energy => Dim::Energy,
+            Observed::Distance => Dim::Length,
         }
     }
 }
 
-/// Where along the trajectory an observation was made.
+pub const OBSERVED: [Observed; 8] = [
+    Observed::Elevation,
+    Observed::Windage,
+    Observed::Height,
+    Observed::Right,
+    Observed::Velocity,
+    Observed::Time,
+    Observed::Energy,
+    Observed::Distance,
+];
+
+/// Where along the trajectory an observation was made, or a question asked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
     DistanceM(f64),
     TimeS(f64),
+    /// The highest point above the line of sight.
+    Highest,
+    /// The highest point above the ground.
+    Apex,
+    /// Rising through the line of sight.
+    NearZero,
+    /// Falling through the line of sight.
+    FarZero,
+    /// Slowing through a Mach number.
+    Mach(f64),
+    /// Rising to a height relative to the sight, in metres.
+    RisingTo(f64),
+    /// Falling to a height relative to the sight, in metres.
+    FallingTo(f64),
+}
+
+/// What `at` accepts besides a distance or a time.
+pub const AT_NAMES: &str = "a distance, a time, highest, apex, near zero, far zero, \
+                            transonic, subsonic, mach 1.5, rising to -4 in, falling to -4 in";
+
+impl At {
+    /// Reads a point on the trajectory: `"600 yd"`, `"0.8 s"`, `"far zero"`,
+    /// `"mach 1.2"`, `"falling to -4 in"`.
+    pub fn parse(text: &str) -> Result<At, String> {
+        let t = text.trim().to_lowercase();
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let at = match t.as_str() {
+            "highest" | "highest point" | "max ordinate" => At::Highest,
+            "apex" => At::Apex,
+            "near zero" => At::NearZero,
+            "far zero" => At::FarZero,
+            "transonic" => At::Mach(1.2),
+            "subsonic" => At::Mach(1.0),
+            _ => {
+                if let Some(m) = t.strip_prefix("mach ") {
+                    let m: f64 = m
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("\"{text}\": the Mach number is not a number"))?;
+                    if !(m > 0.0 && m.is_finite()) {
+                        return Err(format!("\"{text}\": the Mach number must be above 0"));
+                    }
+                    return Ok(At::Mach(m));
+                }
+                for (prefix, rising) in [("rising to ", true), ("falling to ", false)] {
+                    if let Some(h) = t.strip_prefix(prefix) {
+                        let v =
+                            units::parse(h, Dim::Length).map_err(|e| format!("\"{text}\": {e}"))?;
+                        if v.sigma.is_some() {
+                            return Err(format!("\"{text}\": a height here cannot be uncertain"));
+                        }
+                        return Ok(if rising {
+                            At::RisingTo(v.si)
+                        } else {
+                            At::FallingTo(v.si)
+                        });
+                    }
+                }
+                let (dim, v) = units::parse_any(&t, &[Dim::Length, Dim::Time]).map_err(|_| {
+                    format!(
+                        "\"{}\" is not a point on the trajectory: give {AT_NAMES}",
+                        text.trim()
+                    )
+                })?;
+                if v.sigma.is_some() {
+                    return Err(format!(
+                        "\"{}\": where cannot have an uncertainty",
+                        text.trim()
+                    ));
+                }
+                match dim {
+                    Dim::Length => At::DistanceM(v.si),
+                    _ => At::TimeS(v.si),
+                }
+            }
+        };
+        Ok(at)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,8 +336,18 @@ pub struct ObservationIn {
 pub struct Spec {
     pub given: BTreeMap<Key, Entry>,
     pub observations: Vec<ObservationIn>,
+    /// Parts of `rifle.zero` removed with `--drop`.
+    pub drop_zero_height: bool,
+    pub drop_zero_windage: bool,
     /// What the command line changed, for the report.
     pub notes: Vec<String>,
+}
+
+impl Spec {
+    /// Whether some part of a zero is in use.
+    pub fn zeroed(&self) -> bool {
+        self.given.contains_key(&Key::Zero) && !(self.drop_zero_height && self.drop_zero_windage)
+    }
 }
 
 type V = Option<Spanned<toml::Value>>;
@@ -313,6 +425,7 @@ struct ObserveIn {
     velocity: V,
     time: V,
     energy: V,
+    distance: V,
 }
 
 /// A built-in preset: name, what it means, and its contents.
@@ -473,15 +586,7 @@ fn read_contents(
         let source = at_line(&block.at);
         let at_text = value_text(block.at.get_ref())
             .ok_or_else(|| format!("{source}: observe.at should be a string like \"600 yd\""))?;
-        let (dim, at) = units::parse_any(&at_text, &[Dim::Length, Dim::Time])
-            .map_err(|e| format!("{source}: observe.at: {e}"))?;
-        if at.sigma.is_some() {
-            return Err(format!("{source}: observe.at cannot have an uncertainty"));
-        }
-        let at = match dim {
-            Dim::Length => At::DistanceM(at.si),
-            _ => At::TimeS(at.si),
-        };
+        let at = At::parse(&at_text).map_err(|e| format!("{source}: observe.at: {e}"))?;
         let measures = [
             (Observed::Elevation, &block.elevation),
             (Observed::Windage, &block.windage),
@@ -490,6 +595,7 @@ fn read_contents(
             (Observed::Velocity, &block.velocity),
             (Observed::Time, &block.time),
             (Observed::Energy, &block.energy),
+            (Observed::Distance, &block.distance),
         ];
         let before = observations.len();
         for (observed, v) in measures {
@@ -500,6 +606,7 @@ fn read_contents(
                     .ok_or_else(|| format!("{source}: {what} should be a string"))?;
                 let value = units::parse(&text, observed.dim())
                     .map_err(|e| format!("{source}: {what}: {e}"))?;
+                check_observation(observed, at).map_err(|e| format!("{source}: {e}"))?;
                 observations.push(ObservationIn {
                     at,
                     observed,
@@ -515,6 +622,49 @@ fn read_contents(
     Ok(Contents {
         entries,
         observations,
+    })
+}
+
+/// Refuses an observation that says nothing, such as the distance at a distance.
+fn check_observation(observed: Observed, at: At) -> Result<(), String> {
+    match (observed, at) {
+        (Observed::Distance, At::DistanceM(_)) => {
+            Err("a distance at a distance says nothing".into())
+        }
+        (Observed::Time, At::TimeS(_)) => Err("a time at a time says nothing".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Reads an observation from the command line: `"height 4 in at highest"`,
+/// `"elevation 3.9 mil +- 0.1 at 600 yd"`.
+pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, String> {
+    let usage = || {
+        format!(
+            "\"{text}\": write an observation as MEASURE VALUE at WHERE, like \
+             \"elevation 3.9 mil at 600 yd\""
+        )
+    };
+    let (what, at) = text.split_once(" at ").ok_or_else(usage)?;
+    let (name, value) = what
+        .trim()
+        .split_once(char::is_whitespace)
+        .ok_or_else(usage)?;
+    let observed = Observed::from_name(name).ok_or_else(|| {
+        let names: Vec<_> = OBSERVED.iter().map(|o| o.name()).collect();
+        format!(
+            "\"{text}\": unknown measure \"{name}\"; the measures are {}",
+            names.join(", ")
+        )
+    })?;
+    let value = units::parse(value, observed.dim()).map_err(|e| format!("\"{text}\": {e}"))?;
+    let at = At::parse(at)?;
+    check_observation(observed, at).map_err(|e| format!("\"{text}\": {e}"))?;
+    Ok(ObservationIn {
+        at,
+        observed,
+        value,
+        source,
     })
 }
 
@@ -600,8 +750,24 @@ fn describe(e: &Entry) -> String {
     format!("{} = \"{}\" ({})", e.key.path(), e.text, e.source)
 }
 
+/// What the command line asks for, besides the files.
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    pub set: Vec<String>,
+    pub free: Vec<String>,
+    pub drop: Vec<String>,
+    /// Observations, each with what gave it: `--observe` or a command.
+    pub observe: Vec<(String, String)>,
+}
+
 /// Reads every source and applies the command line.
-pub fn gather(names: &[String], set: &[String], free: &[String]) -> Result<Spec, String> {
+pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
+    let Changes {
+        set,
+        free,
+        drop,
+        observe,
+    } = changes;
     let mut spec = Spec::default();
     for name in names {
         let contents = read(name)?;
@@ -708,6 +874,46 @@ pub fn gather(names: &[String], set: &[String], free: &[String]) -> Result<Spec,
             ));
         }
     }
+
+    for path in drop {
+        let path = path.trim();
+        let (height, windage) = match path {
+            "rifle.zero" => (true, true),
+            "rifle.zero.height" => (true, false),
+            "rifle.zero.windage" => (false, true),
+            _ => {
+                let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
+                if overridden.contains(&key) {
+                    return Err(format!("{path} is both --set and --drop"));
+                }
+                match spec.given.remove(&key) {
+                    Some(old) => spec
+                        .notes
+                        .push(format!("dropped     {path} (was {})", describe(&old))),
+                    None => spec.notes.push(format!(
+                        "note        {path} was not given, so there is nothing to drop"
+                    )),
+                }
+                continue;
+            }
+        };
+        match spec.given.get(&Key::Zero) {
+            None => spec
+                .notes
+                .push("note        rifle.zero was not given, so there is nothing to drop".into()),
+            Some(zero) => {
+                spec.drop_zero_height |= height;
+                spec.drop_zero_windage |= windage;
+                spec.notes
+                    .push(format!("dropped     {path} (was {})", describe(zero)));
+            }
+        }
+    }
+
+    for (text, from) in observe {
+        spec.observations
+            .push(parse_observation(text, Source::Flag(from.clone()))?);
+    }
     Ok(spec)
 }
 
@@ -768,6 +974,26 @@ mod tests {
                 .contains("observes nothing")
         );
         assert!(contents("[wind]\nspeed = \"5 mph +- 1\"\n").is_err());
+    }
+
+    #[test]
+    fn points_on_the_trajectory() {
+        assert_eq!(At::parse("far zero").unwrap(), At::FarZero);
+        assert_eq!(At::parse(" Near  Zero ").unwrap(), At::NearZero);
+        assert_eq!(At::parse("highest point").unwrap(), At::Highest);
+        assert_eq!(At::parse("transonic").unwrap(), At::Mach(1.2));
+        assert_eq!(At::parse("mach 1.5").unwrap(), At::Mach(1.5));
+        assert!(
+            matches!(At::parse("falling to -4 in").unwrap(), At::FallingTo(h) if (h + 0.1016).abs() < 1e-12)
+        );
+        assert!(matches!(At::parse("0.8 s").unwrap(), At::TimeS(t) if t == 0.8));
+        assert!(At::parse("mach fast").is_err());
+        assert!(At::parse("falling to -4").unwrap_err().contains("no unit"));
+        assert!(At::parse("600 yd +- 1").is_err());
+        let o = parse_observation("elevation 3.9 mil +- 0.1 at 600 yd", Source::Set).unwrap();
+        assert_eq!(o.observed, Observed::Elevation);
+        assert!(parse_observation("elevation 3.9 mil", Source::Set).is_err());
+        assert!(parse_observation("speed 3 fps at 1 yd", Source::Set).is_err());
     }
 
     #[test]
