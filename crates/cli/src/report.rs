@@ -216,6 +216,21 @@ fn free_lines(out: &mut String, count: usize, free: &[Quantity], zeroed: bool) {
     for h in hints {
         let _ = writeln!(out, "             {h}");
     }
+    // @std covers the three most often missing at once.
+    let any = |qs: &[Quantity]| qs.iter().any(|q| free.contains(q));
+    if any(&[Quantity::LookAngleRad])
+        && any(&[Quantity::CrosswindMps, Quantity::TailwindMps])
+        && any(&[
+            Quantity::TemperatureK,
+            Quantity::StationPressurePa,
+            Quantity::Humidity,
+        ])
+    {
+        let _ = writeln!(
+            out,
+            "             or all three at once: @std, for a level shot, no wind and the ICAO atmosphere"
+        );
+    }
 }
 
 fn notes(out: &mut String, spec: &Spec, built: &Built) {

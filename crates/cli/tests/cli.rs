@@ -680,3 +680,20 @@ fn check_reports_a_missing_drag_model() {
         r.err
     );
 }
+
+#[test]
+fn std_is_suggested_when_all_three_are_missing() {
+    let d = dir("suggest", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let r = run(&d, &["mpbr", "rifle.toml", "load.toml", "--vital", "8 in"]);
+    assert!(
+        !r.ok && r.err.contains("all three at once: @std"),
+        "{}",
+        r.err
+    );
+    let r = run(&d, &["check", "rifle.toml", "load.toml", "@level"]);
+    assert!(
+        r.out.contains("use @calm") && !r.out.contains("@std"),
+        "{}",
+        r.out
+    );
+}
