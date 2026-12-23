@@ -88,6 +88,12 @@ pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
     Changes {
         set,
         free: union(&inputs.free, &plan.free),
+        freed_by_command: plan
+            .free
+            .iter()
+            .filter(|f| !inputs.free.contains(f))
+            .cloned()
+            .collect(),
         drop: union(&inputs.drop, &plan.drop),
         observe,
     }
@@ -168,7 +174,15 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
             words.push(quote(v));
         }
     };
-    option("--set", &c.set);
+    // A value the command frees is only where the solver starts, and `solve`
+    // refuses a key that is both set and free, so leave it out.
+    let set: Vec<String> = c
+        .set
+        .iter()
+        .filter(|s| !c.freed_by_command.iter().any(|f| f == key_of(s)))
+        .cloned()
+        .collect();
+    option("--set", &set);
     option("--free", &c.free);
     option("--drop", &c.drop);
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
