@@ -427,29 +427,22 @@ pub fn aligned(rows: &[Row]) -> String {
 /// Groups of rows, each group as its own text, lined up across all groups so
 /// that tables printed one after another share their columns.
 ///
-/// Values line up on the decimal point. The unit and the uncertainty after it
+/// Values line up on their last digit. The unit and the uncertainty after it
 /// (written as `"unit  ±sigma"`) get columns of their own, as does the note.
 pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
     struct Cells<'a> {
         label: &'a str,
-        whole: &'a str,
-        frac: &'a str,
+        value: &'a str,
         unit: &'a str,
         spread: &'a str,
         note: &'a str,
     }
     fn cells(r: &Row) -> Cells<'_> {
         let (label, value, rest, note) = r;
-        let numeric = value.parse::<f64>().is_ok();
-        let (whole, frac) = match value.find('.') {
-            Some(i) if numeric => value.split_at(i),
-            _ => (value.as_str(), ""),
-        };
         let (unit, spread) = rest.split_once("  ").unwrap_or((rest.as_str(), ""));
         Cells {
             label,
-            whole,
-            frac,
+            value,
             unit,
             spread: spread.trim_start(),
             note,
@@ -467,8 +460,7 @@ pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
             .unwrap_or(0)
     };
     let wl = width(|c| c.label);
-    let ww = width(|c| c.whole);
-    let wf = width(|c| c.frac);
+    let wv = width(|c| c.value);
     let wu = width(|c| c.unit);
     let ws = width(|c| c.spread);
     let wn = width(|c| c.note);
@@ -487,8 +479,7 @@ pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
         .map(|rows| {
             let mut out = String::new();
             for c in rows {
-                let value = format!("{:>ww$}{:wf$}", c.whole, c.frac);
-                let mut line = format!("  {:wl$}  {value} {:wu$}", c.label, c.unit);
+                let mut line = format!("  {:wl$}  {:>wv$} {:wu$}", c.label, c.value, c.unit);
                 if ws > 0 {
                     let _ = write!(line, "  {:ws$}", c.spread);
                 }

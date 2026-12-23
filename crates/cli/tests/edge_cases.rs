@@ -326,7 +326,7 @@ fn dope_at_each_distance_given() {
 
 #[test]
 fn dope_columns_line_up_across_blocks() {
-    // Decimal points, units, uncertainties and notes each share a column,
+    // Last digits, units, uncertainties and notes each share a column,
     // across every block, whatever the unit or the number of digits.
     let r = std_run("dope-align", "dope", &["--at", "500yd", "--at", "1000yd"]).ok();
     let rows: Vec<&str> = r.out.lines().filter(|l| l.contains('±')).collect();
@@ -338,14 +338,14 @@ fn dope_columns_line_up_across_blocks() {
     };
     same(&|l| column(l, '±'));
     same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
-    // Each value's decimal point, or its end if it has none, is in one column.
+    // Each value's last digit is in one column.
     same(&|l| {
         let label = l.split_whitespace().next()?;
         let start = l.find(label)? + label.len();
         let value = l[start..].trim_start();
         let begin = l.len() - l[start..].trim_start().len();
         let number = value.split_whitespace().next()?;
-        Some(begin + number.find('.').unwrap_or(number.len()))
+        Some(begin + number.len())
     });
 }
 
