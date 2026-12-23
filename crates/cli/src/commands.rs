@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Ask, value_in};
 use crate::build::{self, Built};
 use crate::input::{self, Changes, Key, Spec};
-use crate::report::{self, Row, System, aligned, fixed};
+use crate::report::{self, Row, System, aligned, aligned_groups, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
 use backsight_core::{Quantity, Solution, Status};
@@ -303,11 +303,8 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
         let per = if built.mass_kg.is_some() { 8 } else { 7 };
-        for (i, (d, block)) in distances.iter().zip(run.answers.chunks(per)).enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str(&format!("{}\n", units::spaced(d)));
+        let mut groups = Vec::new();
+        for block in run.answers.chunks(per) {
             let mut rows = Vec::new();
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
@@ -331,7 +328,14 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
                     rows.push((label.to_string(), value, rest, String::new()));
                 }
             }
-            out.push_str(&aligned(&rows));
+            groups.push(rows);
+        }
+        for (i, (d, table)) in distances.iter().zip(aligned_groups(&groups)).enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&format!("{}\n", units::spaced(d)));
+            out.push_str(&table);
         }
         Ok(out)
     })

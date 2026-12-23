@@ -325,6 +325,94 @@ fn dope_at_each_distance_given() {
 }
 
 #[test]
+fn dope_columns_line_up_across_blocks() {
+    // Last digits, units, uncertainties and notes each share a column,
+    // across every block, whatever the unit or the number of digits.
+    let r = std_run("dope-align", "dope", &["--at", "500yd", "--at", "1000yd"]).ok();
+    let rows: Vec<&str> = r.out.lines().filter(|l| l.contains('±')).collect();
+    assert!(rows.len() >= 12, "{}", r.out);
+    let column = |l: &str, c: char| l.char_indices().position(|(_, x)| x == c);
+    let same = |f: &dyn Fn(&str) -> Option<usize>| {
+        let at: Vec<usize> = rows.iter().filter_map(|l| f(l)).collect();
+        assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
+    };
+    same(&|l| column(l, '±'));
+    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    // Each value's last digit is in one column.
+    same(&|l| {
+        let label = l.split_whitespace().next()?;
+        let start = l.find(label)? + label.len();
+        let value = l[start..].trim_start();
+        let begin = l.len() - l[start..].trim_start().len();
+        let number = value.split_whitespace().next()?;
+        Some(begin + number.len())
+    });
+}
+
+/// The character column of `c` in each line, asserting they are all the same.
+fn same_column(lines: &[&str], at: impl Fn(&str) -> Option<usize>, out: &str) {
+    let cols: Vec<usize> = lines.iter().filter_map(|l| at(l)).collect();
+    assert_eq!(cols.len(), lines.len(), "{out}");
+    assert!(cols.windows(2).all(|w| w[0] == w[1]), "{cols:?}\n{out}");
+}
+
+fn char_column(l: &str, i: Option<usize>) -> Option<usize> {
+    i.map(|i| l[..i].chars().count())
+}
+
+#[test]
+fn estimate_columns_line_up_whatever_the_unit() {
+    // Units of different lengths (fps, lb/in², mil) leave ± in one column.
+    let r = std_run(
+        "estimate-align",
+        "fit bc",
+        &["--observe", "elevation 3.9mil at 600yd"],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.contains('±') && !l.trim_start().starts_with('±') && !l.contains("against"))
+        .collect();
+    assert!(
+        rows.len() >= 3 && rows.iter().any(|l| l.contains("lb/in²")),
+        "{}",
+        r.out
+    );
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+}
+
+#[test]
+fn range_table_values_line_up_when_the_uncertainty_grows() {
+    // ±8.4 then ±12.6: the values and the ± still keep their columns.
+    let r = std_run(
+        "table-align",
+        "table",
+        &[
+            "--range",
+            "1000yd..1800yd",
+            "--step",
+            "200yd",
+            "--show",
+            "height in",
+            "--show",
+            "windage mil",
+        ],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    assert_eq!(rows.len(), 5, "{}", r.out);
+    let has = |s: &str| rows.iter().any(|l| l.contains(s));
+    assert!(has("±8.") && has("±12."), "{}", r.out);
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+    same_column(&rows, |l| char_column(l, l.rfind('±')), &r.out);
+}
+
+#[test]
 fn dope_with_and_without_a_space_agree() {
     let a = std_run("dope-space", "dope", &["--at", "650yd"]).ok();
     let b = std_run("dope-space", "dope", &["--at", "650 yd"]).ok();
