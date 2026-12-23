@@ -153,16 +153,26 @@ pub struct Value {
 /// Splits `"2710 fps"` or `"2710fps"` into the number and the unit text.
 pub fn number_and_unit(text: &str) -> Result<(f64, &str), String> {
     let text = text.trim();
-    let end = text
-        .char_indices()
-        .find(|&(i, c)| {
-            !(c.is_ascii_digit()
-                || c == '.'
-                || (i == 0 && (c == '-' || c == '+'))
-                || ((c == 'e' || c == 'E')
-                    && text[i + 1..].starts_with(|n: char| n.is_ascii_digit() || n == '-')))
-        })
-        .map_or(text.len(), |(i, _)| i);
+    let bytes = text.as_bytes();
+    let digit_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let mut end = 0;
+    if matches!(bytes.first(), Some(b'-' | b'+')) {
+        end = 1;
+    }
+    while digit_at(end) || bytes.get(end) == Some(&b'.') {
+        end += 1;
+    }
+    // An exponent, signed or not, but only when digits follow: "2e3", "3e-1"
+    // and "4.8e+1mm" are numbers, while the "e" of a unit is left alone.
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'-' | b'+')));
+        if digit_at(end + 1 + sign) {
+            end += 1 + sign;
+            while digit_at(end) {
+                end += 1;
+            }
+        }
+    }
     let number: f64 = text[..end]
         .parse()
         .map_err(|_| format!("\"{text}\" does not start with a number"))?;
@@ -396,6 +406,29 @@ mod tests {
         close(h.si, 0.3);
         close(h.sigma.unwrap(), 0.05);
         close(parse("1.5e3 m", Dim::Length).unwrap().si, 1500.0);
+    }
+
+    #[test]
+    fn signed_exponents() {
+        close(parse("3e-1", Dim::Bc).unwrap().si, 0.3 * 703.069_58);
+        close(parse("4.8e-2m", Dim::Length).unwrap().si, 0.048);
+        close(parse("4.8e+1mm", Dim::Length).unwrap().si, 0.048);
+        close(parse("4.8E+1 mm", Dim::Length).unwrap().si, 0.048);
+        close(parse("2.7e3fps", Dim::Speed).unwrap().si, 2700.0 * 0.3048);
+        close(parse("-1e-1m", Dim::Length).unwrap().si, -0.1);
+        let v = parse("1mil+-1e-9mil", Dim::Angle).unwrap();
+        close(v.sigma.unwrap(), 1e-12);
+        // An "e" not followed by digits stays part of the unit.
+        assert!(
+            parse("5e", Dim::Length)
+                .unwrap_err()
+                .contains("unknown unit \"e\"")
+        );
+        assert!(
+            parse("5e-m", Dim::Length)
+                .unwrap_err()
+                .contains("unknown unit")
+        );
     }
 
     #[test]
