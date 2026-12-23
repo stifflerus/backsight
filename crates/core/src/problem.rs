@@ -383,6 +383,7 @@ fn lift_event<R: Real, D: Real + From<R>>(event: Event<R>) -> Event<D> {
         Event::FallingThroughSight => Event::FallingThroughSight,
         Event::MachBelow(x) => Event::MachBelow(D::from(x)),
         Event::FallingToHeight(x) => Event::FallingToHeight(D::from(x)),
+        Event::RisingToHeight(x) => Event::RisingToHeight(D::from(x)),
     }
 }
 

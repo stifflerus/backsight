@@ -102,6 +102,26 @@ fn zero_is_on_the_line_of_sight() {
 }
 
 #[test]
+fn rising_and_falling_to_a_height_bracket_the_top() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
+    let top = s.fly().unwrap().advance_to(Event::MaxOrdinate).unwrap();
+    let half = top.position_m.y * 0.5;
+    let mut f = s.fly().unwrap();
+    let up = f.advance_to(Event::RisingToHeight(half)).unwrap();
+    let down = f.advance_to(Event::FallingToHeight(half)).unwrap();
+    close(up.position_m.y, half, 1e-9);
+    close(down.position_m.y, half, 1e-9);
+    assert!(up.position_m.x < top.position_m.x && top.position_m.x < down.position_m.x);
+    // Above the top is never reached.
+    let mut f = s.fly().unwrap();
+    assert_eq!(
+        f.advance_to(Event::RisingToHeight(top.position_m.y * 2.0)),
+        Err(Error::NotReached)
+    );
+}
+
+#[test]
 fn wind_direction_and_segments() {
     let mut s = rifle::<f64>();
     let quarter = core::f64::consts::FRAC_PI_2;
