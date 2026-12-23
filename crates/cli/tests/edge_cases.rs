@@ -202,6 +202,37 @@ fn physically_impossible_values_are_refused() {
     }
 }
 
+#[test]
+fn refusals_name_the_key_and_what_is_allowed() {
+    for (set, says) in [
+        (
+            "load.velocity=20000fps",
+            "load.velocity = \"20000fps\" (--set) is out of range",
+        ),
+        ("settings.step=1mm", "settings.step = \"1mm\" (--set)"),
+        ("wind.from_right=300mph", "from -223.69 mph to 223.69 mph"),
+        ("shot.look_angle=400deg", "from -90 deg to 90 deg"),
+        ("rifle.sight_height=10ft", "from -3.2808 ft to 3.2808 ft"),
+        ("weather.altitude=30km", "from -1 km to 11 km"),
+        ("settings.max_time=1000000s", "at most 300 s"),
+    ] {
+        let r = std_run("refusals", "check", &["--set", set]).fails_with(says);
+        assert!(!r.err.contains("invalid input"), "{}", r.err);
+    }
+    std_run("refusals", "solve", &["--observe", "elevation 1mil at 0yd"])
+        .fails_with("elevation at 0 yd (--observe): an angle is not defined at the muzzle");
+    let mut many = Vec::new();
+    for i in 1..=25 {
+        many.push("--observe".to_string());
+        many.push(format!("velocity 2600fps at {}yd", i * 10));
+    }
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    std_run("refusals", "solve", &many).fails_with("27 observations, more than the limit of 24");
+    // The option typed is quoted, not the question built from it.
+    let r = std_run("refusals", "dope", &["--at", "650yd+-5yd"]).fails_with("--at \"650yd+-5yd\"");
+    assert!(!r.err.contains("--ask"), "{}", r.err);
+}
+
 // ---- table ranges ----
 
 #[test]

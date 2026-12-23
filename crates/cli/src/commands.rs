@@ -286,6 +286,24 @@ fn crossing_text(system: System, answered: &[(Ask, Answer)]) -> String {
     out
 }
 
+/// Checks a distance given to an option, so that a mistake is reported
+/// against the option the user typed, not a question built from it.
+fn distance_option(option: &str, d: &str) -> Result<(), String> {
+    let v = units::parse(d, Dim::Length).map_err(|e| format!("{option}: {e}"))?;
+    if v.sigma.is_some() {
+        return Err(format!(
+            "{option} \"{d}\": the distance cannot have an uncertainty"
+        ));
+    }
+    if v.si <= 0.0 {
+        return Err(format!(
+            "{option} \"{d}\": an angle to dial is not defined at the muzzle or behind it; \
+             give a distance beyond it"
+        ));
+    }
+    Ok(())
+}
+
 pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     let inputs = &recipe.inputs;
     let system = inputs.units;
@@ -295,7 +313,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         ..Default::default()
     };
     for d in distances {
-        units::parse(d, Dim::Length).map_err(|e| format!("--at: {e}"))?;
+        distance_option("--at", d)?;
         let v = system.observed_unit(input::Observed::Velocity).0;
         let mut asks = vec![
             format!("elevation mil at {d}"),
@@ -367,7 +385,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
     let second = match to {
         None => None,
         Some(d) => {
-            units::parse(d, Dim::Length).map_err(|e| format!("--move: {e}"))?;
+            distance_option("--move", d)?;
             first.asks.push(format!("elevation mil at {d}"));
             first.asks.push(format!("elevation moa at {d}"));
             let mut plan = Plan {

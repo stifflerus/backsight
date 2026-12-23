@@ -208,9 +208,130 @@ pub fn build(spec: &Spec) -> Result<Built, String> {
     build_for_check(spec)
 }
 
+/// The values the core accepts for a key, in SI: (lowest, highest, whether
+/// the lowest itself is allowed). `None` for keys that are not numbers.
+pub fn limits(key: Key) -> Option<(f64, f64, bool)> {
+    let range = |q: Quantity| {
+        let (lo, hi) = q.valid_range();
+        Some((lo, hi, true))
+    };
+    match key {
+        Key::Velocity => range(Quantity::MuzzleVelocityMps),
+        Key::Bc => range(Quantity::BallisticCoefficientKgM2),
+        Key::Elevation => range(Quantity::ElevationRad),
+        Key::Azimuth => range(Quantity::AzimuthRad),
+        Key::LookAngle => range(Quantity::LookAngleRad),
+        Key::SightHeight => range(Quantity::SightHeightM),
+        Key::Temperature => range(Quantity::TemperatureK),
+        Key::StationPressure | Key::SeaLevelPressure => range(Quantity::StationPressurePa),
+        Key::Humidity => range(Quantity::Humidity),
+        Key::WindFromRight | Key::WindHead => range(Quantity::CrosswindMps),
+        Key::WindSpeed => Some((0.0, Quantity::CrosswindMps.valid_range().1, true)),
+        // The core's own limits on the shot and the air.
+        Key::Altitude => Some((-1_000.0, 11_000.0, true)),
+        Key::Step => Some((0.01, 50.0, true)),
+        Key::MaxTime => Some((0.0, 300.0, false)),
+        Key::Zero | Key::Mass => Some((0.0, f64::INFINITY, false)),
+        Key::Drag | Key::WindFrom => None,
+    }
+}
+
+/// A limit in the unit a value was written in, to five significant figures.
+fn limit_in(si: f64, unit: &str) -> String {
+    let v = crate::units::to_unit(si, unit);
+    let places = if v == 0.0 {
+        0
+    } else {
+        (4 - v.abs().log10().floor() as i32).clamp(0, 6)
+    };
+    let scale = 10f64.powi(places);
+    format!(
+        "{} {unit}",
+        crate::units::plain((v * scale).round() / scale)
+    )
+}
+
+/// Refuses any given value outside what the core accepts, naming the key,
+/// where it was given and the range allowed, in the units it was written in.
+pub fn check_limits(spec: &Spec) -> Result<(), String> {
+    for (key, e) in &spec.given {
+        let (Some((lo, hi, lo_ok)), crate::input::Parsed::Number(v)) = (limits(*key), &e.value)
+        else {
+            continue;
+        };
+        let inside = v.si <= hi && (v.si > lo || (lo_ok && v.si == lo));
+        if inside {
+            continue;
+        }
+        // The unit as written: "kPa" rather than the "kpa" it is found by.
+        let main = e.text.split("+-").next().unwrap_or(&e.text);
+        let written = crate::units::number_and_unit(main.split('±').next().unwrap_or(main))
+            .map_or("", |(_, u)| u);
+        let unit = match (written, key) {
+            ("", Key::Bc) => "lb/in2",
+            ("", _) => "%",
+            (u, _) => u,
+        };
+        let allowed = match (lo_ok, hi.is_finite()) {
+            (_, false) => format!("above {}", limit_in(lo, unit)),
+            (true, true) => format!("from {} to {}", limit_in(lo, unit), limit_in(hi, unit)),
+            (false, true) => format!(
+                "above {} and at most {}",
+                limit_in(lo, unit),
+                limit_in(hi, unit)
+            ),
+        };
+        return Err(format!(
+            "{} = \"{}\" ({}) is out of range: it must be {allowed}",
+            key.path(),
+            e.text,
+            e.source
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses observations the core cannot use, saying which and why.
+fn check_observations(spec: &Spec, count: usize) -> Result<(), String> {
+    use backsight_core::problem::MAX_OBSERVATIONS;
+    for o in &spec.observations {
+        let what = format!(
+            "{} at {}",
+            o.observed.name(),
+            crate::report::describe_at(o.at)
+        );
+        match o.at {
+            At::DistanceM(d, _) | At::TimeS(d, _) if d < 0.0 => {
+                return Err(format!(
+                    "{} ({}): this is behind the muzzle",
+                    what, o.source
+                ));
+            }
+            At::DistanceM(d, _)
+                if d <= 0.0 && matches!(o.observed, Observed::Elevation | Observed::Windage) =>
+            {
+                return Err(format!(
+                    "{} ({}): an angle is not defined at the muzzle; observe a height there, \
+                     or an angle farther out",
+                    what, o.source
+                ));
+            }
+            _ => {}
+        }
+    }
+    if count > MAX_OBSERVATIONS {
+        return Err(format!(
+            "{count} observations, more than the limit of {MAX_OBSERVATIONS} \
+             (a zero counts as two: height and windage)"
+        ));
+    }
+    Ok(())
+}
+
 /// Builds even without a drag model, assuming G7, so that `check` can say
 /// what else is given and missing. [`Built::drag_given`] says which.
 pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
+    check_limits(spec)?;
     let (drag, drag_given) = match spec.given.get(&Key::Drag) {
         Some(Entry {
             value: crate::input::Parsed::Drag(d),
@@ -296,6 +417,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         });
     }
 
+    check_observations(spec, observations.len())?;
     let cross = values[Quantity::CrosswindMps as usize];
     let tail = values[Quantity::TailwindMps as usize];
     Ok(Built {
@@ -378,6 +500,73 @@ impl Built {
             Quantity::CrosswindMps => self.wind[0].right_mps = v,
             Quantity::TailwindMps => self.wind[0].tail_mps = v,
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Changes, gather};
+
+    fn set(items: &[&str]) -> Result<(), String> {
+        let changes = Changes {
+            set: items.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        check_limits(&gather(&[], &changes)?)
+    }
+
+    #[test]
+    fn values_out_of_range_name_the_key_and_the_limits() {
+        let e = set(&["load.velocity=20000fps"]).unwrap_err();
+        assert_eq!(
+            e,
+            "load.velocity = \"20000fps\" (--set) is out of range: \
+             it must be from 3.2808 fps to 9842.5 fps"
+        );
+        let e = set(&["weather.station_pressure=1000kPa"]).unwrap_err();
+        assert!(e.contains("from 20 kPa to 120 kPa"), "{e}");
+        let e = set(&["weather.temperature=0K"]).unwrap_err();
+        assert!(e.contains("from 200 K to 340 K"), "{e}");
+        let e = set(&["weather.temperature=200F"]).unwrap_err();
+        assert!(e.contains("from -99.67 F to 152.33 F"), "{e}");
+        let e = set(&["settings.max_time=0s"]).unwrap_err();
+        assert!(e.contains("above 0 s and at most 300 s"), "{e}");
+        let e = set(&["rifle.zero=-100yd"]).unwrap_err();
+        assert!(e.ends_with("it must be above 0 yd"), "{e}");
+        let e = set(&["settings.step=1km"]).unwrap_err();
+        assert!(e.contains("from 0.00001 km to 0.05 km"), "{e}");
+        let e = set(&["weather.humidity=150%"]).unwrap_err();
+        assert!(e.contains("from 0 % to 100 %"), "{e}");
+        let e = set(&["load.bc=0"]).unwrap_err();
+        assert!(e.starts_with("load.bc") && e.contains("lb/in2"), "{e}");
+    }
+
+    #[test]
+    fn values_at_the_limits_are_accepted() {
+        set(&[
+            "load.velocity=3000m/s",
+            "settings.step=1cm",
+            "settings.max_time=300s",
+            "weather.altitude=11km",
+            "weather.temperature=200K",
+            "weather.humidity=100%",
+            "shot.look_angle=90deg",
+            "rifle.sight_height=-1m",
+            "wind.from_right=-100m/s",
+        ])
+        .unwrap();
+        for bad in [
+            "load.velocity=3000.1m/s",
+            "settings.step=0.99cm",
+            "settings.max_time=300.1s",
+            "weather.altitude=11.1km",
+            "shot.look_angle=90.1deg",
+            "wind.from_right=-100.1m/s",
+            "load.mass=0gr",
+        ] {
+            assert!(set(&[bad]).is_err(), "{bad} was accepted");
         }
     }
 }

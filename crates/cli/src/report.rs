@@ -374,7 +374,10 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
 /// Explains a solver failure.
 pub fn error(e: Error) -> String {
     match e {
-        Error::InvalidInput(what) => format!("invalid input: {what}"),
+        Error::InvalidInput(what) => match core_key(what) {
+            Some(key) => format!("{key} is out of the range the calculation accepts"),
+            None => format!("invalid input: {what}"),
+        },
         Error::NotReached => {
             "the trajectory does not reach an observation or table row within settings.max_time"
                 .into()
@@ -391,6 +394,29 @@ pub fn error(e: Error) -> String {
         ),
         e => e.to_string(),
     }
+}
+
+/// The key a user gives for a value the core names, where there is one.
+fn core_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "muzzle_velocity_mps" => "load.velocity",
+        "ballistic coefficient" | "ballistic_coefficient_kg_m2" => "load.bc",
+        "sight_height_m" => "rifle.sight_height",
+        "look_angle_rad" => "shot.look_angle",
+        "elevation_rad" => "rifle.elevation",
+        "azimuth_rad" => "rifle.azimuth",
+        "step_m" => "settings.step",
+        "max_time_s" => "settings.max_time",
+        "temperature_k" => "weather.temperature",
+        "pressure_pa" | "station_pressure_pa" => {
+            "weather.station_pressure (or the station pressure worked out from weather.sea_level_pressure)"
+        }
+        "humidity" => "weather.humidity",
+        "altitude_m" => "weather.altitude",
+        "wind" | "crosswind_mps" | "tailwind_mps" => "the wind",
+        "mass_kg" => "load.mass",
+        _ => return None,
+    })
 }
 
 /// Fails unless the solution determines every unknown.
