@@ -659,6 +659,35 @@ fn energy_needs_a_mass() {
 // ---- observations and fitting ----
 
 #[test]
+fn points_never_reached_say_which_and_why() {
+    // A crossing never made gives the range its measure covered: the
+    // bullet starts below mach 5, so it never slows through it.
+    std_run(
+        "never-mach",
+        "fit bc",
+        &["--observe", "distance 900yd at mach 5"],
+    )
+    .fails_with("distance at mach 5 (--observe) is never reached")
+    .fails_with("the Mach number ran from 2.43 to");
+    std_run(
+        "never-rise",
+        "solve",
+        &["--observe", "velocity 100fps at rising to 100in"],
+    )
+    .fails_with("velocity at rising to 100 in (--observe) is never reached")
+    .fails_with("the height ran from -1.9 in to");
+    // Beyond reach: the time limit is named, with how far the bullet got.
+    std_run("never-far", "zero", &["--set", "rifle.zero=10000yd"])
+        .fails_with("zero (height) at 10000 yd (--set) is never reached")
+        .fails_with("within settings.max_time (30 s) the bullet gets only to");
+    // events says a slow bullet starts below mach 1.2 and 1.0.
+    std_run("never-slow", "events", &["--set", "load.velocity=1100fps"])
+        .ok()
+        .line("transonic (mach 1.2)", "starts below it")
+        .line("subsonic (mach 1.0)", "starts below it");
+}
+
+#[test]
 fn malformed_observations_are_refused() {
     std_run("bad-obs", "solve", &["--observe", "elevation 1mil at 0yd"]).fails_with("muzzle");
     std_run("bad-obs", "fit bc", &[]).fails_with("needs observations");

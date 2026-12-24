@@ -209,6 +209,18 @@ pub enum Observed {
 }
 
 impl Observed {
+    pub const ALL: [Observed; 9] = [
+        Observed::Elevation,
+        Observed::Windage,
+        Observed::Height,
+        Observed::Right,
+        Observed::Velocity,
+        Observed::Time,
+        Observed::Energy,
+        Observed::Distance,
+        Observed::Mach,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Observed::Elevation => "elevation",

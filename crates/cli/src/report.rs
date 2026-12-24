@@ -393,6 +393,65 @@ pub fn error(e: Error) -> String {
     }
 }
 
+/// Why the starting trajectory misses an observation, when solving fails
+/// with [`Error::NotReached`]: which observation, and whether a longer
+/// `settings.max_time` could help at all. `None` if every observation is
+/// reached from the start, so the failure came from somewhere else.
+pub fn unreached(system: System, built: &Built) -> Option<String> {
+    let problem = built.problem();
+    let mut shot = problem.shot;
+    if let Some(w) = problem.weather {
+        shot.atmosphere = w.atmosphere().ok()?;
+    }
+    let at = |e: Event<f64>| shot.fly().and_then(|mut f| f.advance_to(e));
+    let (i, o) = built
+        .observations
+        .iter()
+        .enumerate()
+        .find(|(_, o)| at(o.at) == Err(Error::NotReached))?;
+    let what = describe_label(&built.labels[i]);
+    let t = shot.max_time_s;
+    let why = match o.at {
+        // A crossing never made: say what range the measure covered.
+        Event::Crossing(m, _, _) => {
+            let observed = crate::input::Observed::ALL
+                .into_iter()
+                .find(|&o| crate::build::measure(o) == m)?;
+            let e = shot.fly().and_then(|mut f| f.extent(m)).ok()?;
+            let (unit, _) = system.observed_unit(observed);
+            let v = |x: f64| crate::ask::value_text(x, unit);
+            let (first, last, min, max) = (v(e.first), v(e.last), v(e.min), v(e.max));
+            let range = if min == max {
+                format!("stayed at {min}")
+            } else if (first == min && last == max) || (first == max && last == min) {
+                format!("ran from {first} to {last}")
+            } else {
+                format!("ran from {first} to {last}, staying between {min} and {max}")
+            };
+            format!(
+                "the {} {range} over the whole flight, {} s (settings.max_time)",
+                crate::ask::noun(observed),
+                plain(t)
+            )
+        }
+        Event::MaxOrdinate | Event::Apex => "the bullet never reaches a highest point".into(),
+        // A distance or time beyond the flight: say where the flight ended.
+        _ => {
+            let end = at(Event::Time(t)).ok()?;
+            let d = system.distance();
+            format!(
+                "within settings.max_time ({} s) the bullet gets only to {} {d}, \
+                 {} {d} below the line of sight, at mach {}",
+                plain(t),
+                fixed(to_unit(end.position_m.x, d), 0),
+                fixed(to_unit(-end.position_m.y, d), 0),
+                fixed(end.mach, 2)
+            )
+        }
+    };
+    Some(format!("{what} is never reached: {why}"))
+}
+
 /// Fails unless the solution determines every unknown.
 pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), String> {
     if solution.status() != Status::Underdetermined {
