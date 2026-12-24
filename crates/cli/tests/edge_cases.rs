@@ -1309,15 +1309,12 @@ fn hints_say_what_to_give_for_each_free_quantity() {
         ],
     )
     .ok()
-    .line("Free", "1 (involving look angle)")
-    .line("give", "shot.look_angle, or use @level");
+    .line("Free", "1: ")
+    .line("look angle", "give shot.look_angle, or use @level");
     std_run("hints", "check", &["--free", "rifle.sight_height"])
         .ok()
-        .line(
-            "Free",
-            "1 (one combination, involving elevation, sight height)",
-        )
-        .line("give", "rifle.sight_height");
+        .line("Free", "1 (one combination): ")
+        .line("sight height", "give rifle.sight_height");
     run_in(
         &d,
         &[
@@ -1329,8 +1326,9 @@ fn hints_say_what_to_give_for_each_free_quantity() {
         ],
     )
     .ok()
-    .line("Free", "2 (involving elevation, azimuth)")
-    .line("give", "rifle.zero, or observe drops and windage");
+    .line("Free", "2: ")
+    .line("elevation", "give rifle.zero, or observe drops")
+    .line("azimuth", "give rifle.zero, or observe windage");
 }
 
 #[test]
@@ -1350,7 +1348,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
         rest.extend(["--free", key]);
     }
     let r = std_run("nine", "check", &rest).ok();
-    r.line("Free", "9 (involving");
+    r.line("Free", "9: ");
     for hint in [
         "load.velocity, or observe a velocity",
         "load.bc, or observe at more distances",
@@ -1358,7 +1356,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
         "shot.look_angle, or use @level",
         "a wind, use @calm, or observe windage",
         "the weather, or use a preset",
-        "or all three at once: @std",
+        "@std gives a level shot, no wind and the ICAO atmosphere at once",
     ] {
         assert!(r.out.contains(hint), "{hint:?} in\n{}", r.out);
     }
@@ -1369,7 +1367,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
 #[test]
 fn dope_an_inch_from_the_muzzle() {
     // The bullet is still 1.9 in below the sight, an inch out: about 62° up.
-    let r = std_run("dope-inch", "dope", &["--at", "1in"]).ok();
+    let r = std_run("dope-inch", "dope", &["--at", "1in", "--angle", "mil"]).ok();
     let up = answer(&r, "up");
     assert!((1080.0..1095.0).contains(&up), "{}", r.out);
     assert_eq!(answer(&r, "height"), -1.9);
@@ -1378,7 +1376,12 @@ fn dope_an_inch_from_the_muzzle() {
 
 #[test]
 fn a_two_thousand_yard_zero_is_determined() {
-    let r = std_run("zero-2000", "solve", &["--set", "rifle.zero=2000yd"]).ok();
+    let r = std_run(
+        "zero-2000",
+        "solve",
+        &["--set", "rifle.zero=2000yd", "--angle", "mil"],
+    )
+    .ok();
     r.line("Determined", "fitted exactly");
     let elevation = answer(&r, "elevation");
     assert!((30.0..45.0).contains(&elevation), "{}", r.out);
