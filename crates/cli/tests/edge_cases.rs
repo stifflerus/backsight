@@ -362,7 +362,7 @@ fn dope_columns_line_up_across_blocks() {
         assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
     };
     same(&|l| column(l, '±'));
-    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    same(&|l| l.find(" mil").map(|i| l[..i].chars().count()));
     // Each value's last digit is in one column.
     same(&|l| {
         let label = l.split_whitespace().next()?;
@@ -456,7 +456,7 @@ fn dope_far_out_still_answers() {
 }
 
 #[test]
-fn dope_beyond_reach_has_no_moa_figure() {
+fn dope_beyond_reach_has_no_figure_in_the_other_unit() {
     let r = std_run("dope-beyond", "dope", &["--at", "1e6yd"]).ok();
     assert!(r.out.lines().any(|l| l == "1000000 yd"), "{}", r.out);
     for way in ["up", "right"] {
@@ -466,12 +466,13 @@ fn dope_beyond_reach_has_no_moa_figure() {
             .find(|l| l.trim_start().starts_with(way))
             .unwrap();
         assert!(line.trim_end().ends_with("none"), "{line}");
-        assert!(!line.contains("moa"), "{line}");
+        // Imperial dials moa, with mil beside it.
+        assert!(!line.contains("mil"), "{line}");
     }
-    // Within reach, the moa figure is still there.
+    // Within reach, the figure in the other unit is still there.
     std_run("dope-within", "dope", &["--at", "650yd"])
         .ok()
-        .line("up", "moa");
+        .line("up", "mil");
 }
 
 #[test]
@@ -486,7 +487,7 @@ fn moving_the_zero_far_lobs_the_bullet() {
 fn moving_the_zero_to_where_it_is_dials_nothing() {
     let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
     let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
-    assert!(line.contains(" 0.00 mil"), "{line}");
+    assert!(line.contains(" 0.0 moa"), "{line}");
 }
 
 #[test]

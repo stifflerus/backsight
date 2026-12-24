@@ -17,7 +17,7 @@ mod report;
 mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use report::{Column, System};
+use report::{Angle, Column, System, Units};
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
@@ -75,11 +75,21 @@ pub struct Inputs {
     #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
     pub observe: Vec<String>,
     /// Units for results: imperial or metric
-    #[arg(long, value_enum, default_value_t = System::Imperial, hide_possible_values = true)]
-    pub units: System,
+    #[arg(long, value_enum, default_value_t = Units::Imperial, hide_possible_values = true)]
+    pub units: Units,
+    /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
+    #[arg(long, value_enum, hide_possible_values = true)]
+    pub angle: Option<Angle>,
     /// Exit 3 if a fit is inconsistent or weak, or check finds free unknowns
     #[arg(long)]
     pub strict: bool,
+}
+
+impl Inputs {
+    /// The units to show results in.
+    pub fn system(&self) -> System {
+        System::new(self.units, self.angle)
+    }
 }
 
 /// Inputs for a command that is a recipe on `solve`.
@@ -178,7 +188,7 @@ fn presets() -> String {
 }
 
 fn table(args: TableArgs) -> Result<String, String> {
-    let system = args.inputs.units;
+    let system = args.inputs.system();
     let unit = system.distance();
     let range = match &args.range {
         Some(r) => units::parse_range(r, args.step.as_deref())?,
@@ -226,7 +236,7 @@ fn run(cli: Cli) -> Result<String, String> {
                 asks: args.ask.clone(),
                 ..Default::default()
             };
-            let system = args.inputs.units;
+            let system = args.inputs.system();
             commands::solved(&args.inputs, &plan, |run| {
                 Ok(report::solve(system, run.spec, run.built, run.solution)
                     + &report::answers(&run.answers))
