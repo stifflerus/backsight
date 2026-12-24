@@ -1233,3 +1233,226 @@ fn prose_fits_in_eighty_columns() {
         }
     }
 }
+
+// ---- weather, table spacing and hints ----
+
+#[test]
+fn sea_level_pressure_needs_an_altitude() {
+    let d = dir("sea-level", &[]);
+    run_in(
+        &d,
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "--set",
+            "weather.sea_level_pressure=30inHg",
+            "--set",
+            "weather.temperature=15C",
+            "--set",
+            "weather.humidity=0%",
+        ],
+    )
+    .fails_with("weather.sea_level_pressure needs weather.altitude");
+}
+
+#[test]
+fn an_altitude_alone_is_noted_and_ignored() {
+    std_run("altitude", "check", &["--set", "weather.altitude=5000ft"])
+        .ok()
+        .line(
+            "note",
+            "weather.altitude is used only with weather.sea_level_pressure",
+        )
+        .line("Free", "0: ready to solve");
+}
+
+#[test]
+fn a_step_without_a_range_spaces_the_default_range() {
+    let r = std_run("step-only", "table", &["--step", "250yd", "--csv"]).ok();
+    let first: Vec<&str> = r
+        .out
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').next().unwrap())
+        .collect();
+    assert_eq!(first, ["100.000", "350.000", "600.000", "850.000"]);
+}
+
+#[test]
+fn a_one_yard_step_gives_every_row() {
+    let r = std_run(
+        "one-yard",
+        "table",
+        &["--range", "0..100yd", "--step", "1yd", "--csv"],
+    )
+    .ok();
+    assert_eq!(r.out.lines().count(), 1 + 101);
+}
+
+#[test]
+fn hints_say_what_to_give_for_each_free_quantity() {
+    let d = dir("hints", &[]);
+    run_in(
+        &d,
+        &[
+            "check",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "@icao",
+            "--free",
+            "shot.look_angle",
+        ],
+    )
+    .ok()
+    .line("Free", "1 (involving look angle)")
+    .line("give", "shot.look_angle, or use @level");
+    std_run("hints", "check", &["--free", "rifle.sight_height"])
+        .ok()
+        .line(
+            "Free",
+            "1 (one combination, involving elevation, sight height)",
+        )
+        .line("give", "rifle.sight_height");
+    run_in(
+        &d,
+        &[
+            "check",
+            "eldm-140.toml",
+            "@std",
+            "--set",
+            "rifle.sight_height=1.9in",
+        ],
+    )
+    .ok()
+    .line("Free", "2 (involving elevation, azimuth)")
+    .line("give", "rifle.zero, or observe drops and windage");
+}
+
+#[test]
+fn freeing_nine_keys_gives_a_hint_for_each() {
+    let mut rest = Vec::new();
+    for key in [
+        "load.bc",
+        "load.velocity",
+        "weather.temperature",
+        "weather.station_pressure",
+        "weather.humidity",
+        "wind.from_right",
+        "wind.head",
+        "shot.look_angle",
+        "rifle.sight_height",
+    ] {
+        rest.extend(["--free", key]);
+    }
+    let r = std_run("nine", "check", &rest).ok();
+    r.line("Free", "9 (involving");
+    for hint in [
+        "load.velocity, or observe a velocity",
+        "load.bc, or observe at more distances",
+        "rifle.sight_height",
+        "shot.look_angle, or use @level",
+        "a wind, use @calm, or observe windage",
+        "the weather, or use a preset",
+        "or all three at once: @std",
+    ] {
+        assert!(r.out.contains(hint), "{hint:?} in\n{}", r.out);
+    }
+}
+
+// ---- more extremes through the command line ----
+
+#[test]
+fn dope_an_inch_from_the_muzzle() {
+    // The bullet is still 1.9 in below the sight, an inch out: about 62° up.
+    let r = std_run("dope-inch", "dope", &["--at", "1in"]).ok();
+    let up = answer(&r, "up");
+    assert!((1080.0..1095.0).contains(&up), "{}", r.out);
+    assert_eq!(answer(&r, "height"), -1.9);
+    assert_eq!(answer(&r, "velocity"), 2710.0);
+}
+
+#[test]
+fn a_two_thousand_yard_zero_is_determined() {
+    let r = std_run("zero-2000", "solve", &["--set", "rifle.zero=2000yd"]).ok();
+    r.line("Determined", "fitted exactly");
+    let elevation = answer(&r, "elevation");
+    assert!((30.0..45.0).contains(&elevation), "{}", r.out);
+}
+
+#[test]
+fn a_five_thousand_yard_zero_is_weak() {
+    std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
+        .ok()
+        .line("Weakly determined", "")
+        .line("elevation", "(weak)");
+}
+
+#[test]
+fn observations_at_the_muzzle() {
+    // The height at the muzzle is minus the sight height, so it fixes it.
+    let r = std_run(
+        "muzzle-obs",
+        "solve",
+        &[
+            "--free",
+            "rifle.sight_height",
+            "--observe",
+            "height -1.9in at 0yd",
+        ],
+    )
+    .ok();
+    assert_eq!(answer(&r, "sight height"), 1.9);
+    // A velocity at the muzzle is the muzzle velocity.
+    let r = std_run(
+        "muzzle-obs",
+        "fit velocity",
+        &["--observe", "velocity 2700fps at 0yd"],
+    )
+    .ok();
+    r.line("fitted", "muzzle velocity 2700 fps");
+}
+
+#[test]
+fn fits_from_times_velocities_and_weather() {
+    std_run(
+        "fit-time",
+        "fit bc",
+        &[
+            "--free",
+            "load.velocity",
+            "--observe",
+            "time 1s at 700yd",
+            "--observe",
+            "velocity 1800fps at 700yd",
+        ],
+    )
+    .ok()
+    .line("fitted", "BC");
+    let d = dir("fit-temp", &[]);
+    let r = run_in(
+        &d,
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "--set",
+            "weather.station_pressure=29.92inHg",
+            "--set",
+            "weather.humidity=0%",
+            "--free",
+            "weather.temperature",
+            "--observe",
+            "elevation 9.5mil+-0.05 at 1000yd",
+        ],
+    )
+    .ok();
+    r.line("temperature", "");
+    r.line("correlated", "temperature");
+}
