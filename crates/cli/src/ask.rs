@@ -389,12 +389,13 @@ impl Ask {
     /// A value in this question's unit: (value, "unit  ±σ").
     pub fn format_value(&self, value: f64, sigma: f64) -> (String, String) {
         if self.asked == Asked::Measure(Observed::Mach) {
+            // No unit: the leading gap keeps the ± in its own column.
             let rest = if sigma.is_finite() {
-                format!("±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
+                format!("  ±{}", report::sigma_text(sigma, 2))
             } else if sigma.is_nan() {
                 String::new()
             } else {
-                "not determined".into()
+                "  not determined".into()
             };
             return (fixed(value, 2), rest);
         }
@@ -425,13 +426,7 @@ impl Ask {
         let rest = if sigma.is_nan() {
             unit.to_string()
         } else if spread.is_finite() {
-            // An uncertainty too small for the value's decimals gets one more.
-            let q = if spread > 0.0 && fixed(spread, p).trim_matches(['0', '.']).is_empty() {
-                p + 1
-            } else {
-                p
-            };
-            format!("{unit}  ±{}", fixed(spread, q))
+            format!("{unit}  ±{}", report::sigma_text(spread, p))
         } else {
             format!("{unit}  not determined")
         };
