@@ -754,7 +754,7 @@ fn values_need_no_space_before_the_unit() {
         tight,
         table(&["--range", "100 yd..300 yd", "--step", "100 yd"])
     );
-    assert_eq!(tight, table(&["--range", "100..300yd", "--step", "100"]));
+    assert_eq!(tight, table(&["--range", "100..300yd", "--step", "100yd"]));
     assert_eq!(tight.lines().count(), 4, "{tight}");
     // Without --step, a tenth of the range.
     assert_eq!(table(&["--range", "100yd..200yd"]).lines().count(), 12);
