@@ -127,7 +127,7 @@ pub fn solved<T>(
     let problem = built.problem();
     let solution = problem.solve().map_err(|e| match e {
         backsight_core::Error::NotReached => {
-            report::unreached(inputs.units, &built).unwrap_or_else(|| report::error(e))
+            report::unreached(inputs.system(), &built).unwrap_or_else(|| report::error(e))
         }
         _ => report::error(e),
     })?;
@@ -300,6 +300,24 @@ fn angle_units(system: System) -> (&'static str, &'static str) {
     (system.angle.unit(), system.angle.other().unit())
 }
 
+/// Checks a distance given to an option, so that a mistake is reported
+/// against the option the user typed, not a question built from it.
+fn distance_option(option: &str, d: &str) -> Result<(), String> {
+    let v = units::parse(d, Dim::Length).map_err(|e| format!("{option}: {e}"))?;
+    if v.sigma.is_some() {
+        return Err(format!(
+            "{option} \"{d}\": the distance cannot have an uncertainty"
+        ));
+    }
+    if v.si <= 0.0 {
+        return Err(format!(
+            "{option} \"{d}\": an angle to dial is not defined at the muzzle or behind it; \
+             give a distance beyond it"
+        ));
+    }
+    Ok(())
+}
+
 pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
@@ -310,7 +328,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         ..Default::default()
     };
     for d in distances {
-        units::parse(d, Dim::Length).map_err(|e| format!("--at: {e}"))?;
+        distance_option("--at", d)?;
         let v = system.observed_unit(input::Observed::Velocity).0;
         let mut asks = vec![
             format!("elevation {angle} at {d}"),
@@ -384,7 +402,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
     let second = match to {
         None => None,
         Some(d) => {
-            units::parse(d, Dim::Length).map_err(|e| format!("--move: {e}"))?;
+            distance_option("--move", d)?;
             first.asks.push(format!("elevation {angle} at {d}"));
             first.asks.push(format!("elevation {other} at {d}"));
             let mut plan = Plan {
