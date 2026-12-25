@@ -18,25 +18,6 @@ const PART: f64 = 0.1;
 /// Most trajectory calculations in one solve.
 const MAX_EVALUATIONS: u32 = 100;
 
-/// How well the data pins down the unknowns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// As many independent facts as unknowns; they fit exactly.
-    Determined,
-    /// More facts than unknowns; the solution is a weighted least-squares
-    /// fit, and every fact fits within [`MISSED_SIGMAS`].
-    Overdetermined,
-    /// Solved, but at least one unknown is too uncertain to rely on: see
-    /// [`Estimate::weak`].
-    WeaklyDetermined,
-    /// Some combination of unknowns is not fixed by the data: see
-    /// [`Estimate::free`]. That includes a combination the data fixes so
-    /// loosely that some unknown's 1σ along it is wider than its whole valid
-    /// range. The values are one solution among many, the one nearest the
-    /// starting point.
-    Underdetermined,
-}
-
 /// A solved unknown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate<R> {
@@ -45,12 +26,18 @@ pub struct Estimate<R> {
     /// Its best value.
     pub value: R,
     /// Its 1σ uncertainty, from the uncertainties of the facts. Infinite if
-    /// it is free.
+    /// the facts leave it free to move, together with other free unknowns.
+    /// That includes a combination the facts fix so loosely that some
+    /// unknown's 1σ along it is wider than its whole valid range. The value
+    /// of a free unknown is one among many: the one nearest the start.
     pub sigma: R,
-    /// The data leaves it free to move, together with other free unknowns.
-    pub free: bool,
-    /// Its uncertainty is above [`Quantity::weak_sigma`].
-    pub weak: bool,
+}
+
+impl<R: Real> Estimate<R> {
+    /// Whether the facts leave it free: its σ is infinite.
+    pub fn is_free(&self) -> bool {
+        !self.sigma.is_finite()
+    }
 }
 
 /// How well one fact is met by the solution. An exact fact about an input
@@ -80,6 +67,10 @@ pub struct Prediction<R> {
     /// Its 1σ uncertainty, carried through from the unknowns. Infinite if it
     /// depends on a combination the data leaves free.
     pub sigma: R,
+    /// Which unknowns, by their index in [`Problem::unknowns`], take part in
+    /// a free combination that it depends on: what fixing would make
+    /// [`sigma`](Self::sigma) finite.
+    pub free: [bool; MAX_UNKNOWNS],
 }
 
 /// One place where a measure passes through a value, from
@@ -107,7 +98,6 @@ pub struct Solution<'a, R> {
     problem: Problem<'a, R>,
     values: Values<R>,
     storage: Storage<R>,
-    status: Status,
     stopped: Option<Stopped>,
     unknowns: [Quantity; MAX_UNKNOWNS],
     unknown_count: usize,
@@ -357,7 +347,6 @@ impl<'a, R: Real> Problem<'a, R> {
             problem: *self,
             values: base,
             storage: Storage::new(),
-            status: Status::Determined,
             stopped,
             unknowns,
             unknown_count: n,
@@ -365,8 +354,6 @@ impl<'a, R: Real> Problem<'a, R> {
                 quantity: Quantity::MuzzleVelocityMps,
                 value: zero,
                 sigma: zero,
-                free: false,
-                weak: false,
             }; MAX_UNKNOWNS],
             residuals: [Residual {
                 fact: 0,
@@ -388,22 +375,16 @@ impl<'a, R: Real> Problem<'a, R> {
 
         let (rank, free) = freedom(&dec, n);
         solution.rank = rank;
-        let mut any_weak = false;
         for (k, &q) in setup.unknowns.iter().enumerate() {
-            let value = fit.x[k];
             let sigma = if free[k] {
                 c(f64::INFINITY)
             } else {
                 solution.covariance(k, k).sqrt()
             };
-            let weak = !free[k] && sigma > q.weak_sigma(value);
-            any_weak |= weak;
             solution.estimates[k] = Estimate {
                 quantity: q,
-                value,
+                value: fit.x[k],
                 sigma,
-                free: free[k],
-                weak,
             };
         }
 
@@ -421,16 +402,6 @@ impl<'a, R: Real> Problem<'a, R> {
         if missed && stopped.is_none() {
             solution.stopped = Some(Stopped::NoImprovement);
         }
-
-        solution.status = if solution.rank < n {
-            Status::Underdetermined
-        } else if any_weak {
-            Status::WeaklyDetermined
-        } else if rows == n {
-            Status::Determined
-        } else {
-            Status::Overdetermined
-        };
         Ok(solution)
     }
 
@@ -723,11 +694,6 @@ impl<'a, R: Real> Solution<'a, R> {
         self.stopped
     }
 
-    /// How well the data determines the unknowns, whether or not they fit it.
-    pub fn status(&self) -> Status {
-        self.status
-    }
-
     /// The solved unknowns, in the order of [`Problem::unknowns`].
     pub fn estimates(&self) -> &[Estimate<R>] {
         &self.estimates[..self.n()]
@@ -775,6 +741,14 @@ impl<'a, R: Real> Solution<'a, R> {
     /// out the exact facts that fix inputs.
     pub fn residuals(&self) -> &[Residual<R>] {
         &self.residuals[..self.residual_count]
+    }
+
+    /// The sum of the squared misfits, each in units of its σ: about the
+    /// number of facts beyond the unknowns, for a good fit.
+    pub fn chi_squared(&self) -> R {
+        self.residuals()
+            .iter()
+            .fold(R::zero(), |sum, r| sum + r.normalized() * r.normalized())
     }
 
     /// The worst-fitting fact, in units of its σ.
@@ -845,6 +819,7 @@ impl<'a, R: Real> Solution<'a, R> {
         }
         let size = sum_squares(&scaled[..n]).sqrt();
         let mut variance = zero;
+        let mut free = [false; MAX_UNKNOWNS];
         for j in 0..n {
             let along = (0..n).fold(zero, |sum, k| sum + scaled[k] * self.v[k][j]);
             let s = self.s[j];
@@ -852,11 +827,15 @@ impl<'a, R: Real> Solution<'a, R> {
                 variance = variance + along * along / (s * s);
             } else if along.abs() > size * R::from_f64(0.01) {
                 variance = R::from_f64(f64::INFINITY);
+                for (k, f) in free.iter_mut().enumerate().take(n) {
+                    *f |= self.v[k][j].abs() > R::from_f64(PART);
+                }
             }
         }
         Prediction {
             value: d.value,
             sigma: variance.sqrt(),
+            free,
         }
     }
 

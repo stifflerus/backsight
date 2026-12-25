@@ -6,34 +6,12 @@
 //! print the `solve` command it stands for.
 use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
+use crate::failure::Failure;
 use crate::input::{self, Changes, Key, Spec};
 use crate::report::{self, Row, System, Units, aligned, aligned_groups, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
-use backsight_core::{Quantity, Solution, Status};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// The exit status under `--strict` when a result fails its own check. 1 is
-/// an error and 2 a mistake in the command line, so this is 3.
-pub const FAILED_CHECK_STATUS: u8 = 3;
-
-static FAILED_CHECK: AtomicBool = AtomicBool::new(false);
-
-/// Notes, under `--strict`, that the result failed its own check, so that
-/// the program exits with [`FAILED_CHECK_STATUS`] once it has printed.
-pub fn fail_check() {
-    FAILED_CHECK.store(true, Ordering::Relaxed);
-}
-
-pub fn check_failed() -> bool {
-    FAILED_CHECK.load(Ordering::Relaxed)
-}
-
-/// Whether a solved status fails the solve's own check: an answer is too
-/// vague to rely on.
-pub fn fails_check(status: Status) -> bool {
-    status == Status::WeaklyDetermined
-}
+use backsight_core::{Quantity, Solution};
 
 /// What a command adds to the user's inputs.
 #[derive(Clone, Debug, Default)]
@@ -107,13 +85,13 @@ fn facts(inputs: &Inputs) -> Result<(Spec, Built), String> {
     Ok((spec, built))
 }
 
-/// Reads, builds and solves, insists that nothing is free, answers the
-/// plan's questions, and hands everything to `f`.
+/// Reads, builds and solves, answers the plan's questions, insists that no
+/// answer depends on anything free, and hands everything to `f`.
 pub fn solved<T>(
     inputs: &Inputs,
     plan: &Plan,
-    f: impl FnOnce(Run) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(Run) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let spec = input::gather(&inputs.files, &changes(inputs, plan))?;
     let built = build::build(&spec)?;
     let asks = plan
@@ -121,17 +99,10 @@ pub fn solved<T>(
         .iter()
         .map(|a| Ask::parse(a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
-    if built.mass_kg().is_none() && asks.iter().any(Ask::needs_mass) {
-        return Err("a question involving energy needs load.mass".into());
-    }
     let problem = built.problem();
     let solution = problem
         .solve()
         .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-    report::require_determined(&spec, &solution)?;
-    if inputs.strict && fails_check(solution.status()) {
-        fail_check();
-    }
     let mut answers = Vec::new();
     for a in asks {
         let answer = match a.asked {
@@ -139,6 +110,19 @@ pub fn solved<T>(
             Asked::Measure(_) => a.answer(&solution)?,
         };
         answers.push((a, answer));
+    }
+    let source = if plan.name.is_empty() {
+        "--ask"
+    } else {
+        plan.name
+    };
+    let free: Vec<(String, Vec<Quantity>)> = answers
+        .iter()
+        .map(|(a, answer)| (format!("\"{}\" ({source})", a.text), answer.free()))
+        .filter(|(_, free)| !free.is_empty())
+        .collect();
+    if !free.is_empty() {
+        return Err(report::free(&spec, &free));
     }
     f(Run {
         spec: &spec,
@@ -200,9 +184,6 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
     if let Some(angle) = inputs.angle {
         words.push("--angle".into());
         words.push(angle.unit().into());
-    }
-    if inputs.strict {
-        words.push("--strict".into());
     }
     words.join(" ") + "\n"
 }
@@ -312,7 +293,7 @@ fn distance_option(option: &str, d: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
+pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let (angle, other) = angle_units(system);
@@ -333,7 +314,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             format!("velocity {v} at {d}"),
             format!("time s at {d}"),
         ];
-        if built.mass_kg().is_some() {
+        if built.mass_given {
             asks.push(format!(
                 "energy {} at {d}",
                 system.observed_unit(input::Observed::Energy).0
@@ -346,7 +327,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     }
     solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
-        let per = if built.mass_kg().is_some() { 8 } else { 7 };
+        let per = if built.mass_given { 8 } else { 7 };
         let mut groups = Vec::new();
         for block in run.answers.chunks(per) {
             let mut rows = Vec::new();
@@ -382,7 +363,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     })
 }
 
-pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
+pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let (angle, other) = angle_units(system);
@@ -446,14 +427,14 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
     Ok(out)
 }
 
-pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
+pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let size = units::parse(vital, Dim::Length).map_err(|e| format!("--vital: {e}"))?;
     if size.sigma.is_some() || size.si <= 0.0 {
-        return Err(format!(
-            "--vital \"{vital}\": give the height of the vital zone, above zero"
-        ));
+        return Err(
+            format!("--vital \"{vital}\": give the height of the vital zone, above zero").into(),
+        );
     }
     let (number, unit) = units::number_and_unit(vital)?;
     let half = number / 2.0;
@@ -537,7 +518,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
     })
 }
 
-pub fn events(recipe: &Recipe) -> Result<String, String> {
+pub fn events(recipe: &Recipe) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let d = system.distance();
@@ -560,7 +541,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
             .solution
             .shot()
             .and_then(|s| s.fly()?.advance_to(backsight_core::Event::time(0.0)))
-            .map_err(report::error)?;
+            .map_err(|e| Failure::from(report::error(e)))?;
         for (label, i, mach) in [
             ("transonic (mach 1.2)", 4, 1.2),
             ("subsonic (mach 1.0)", 6, 1.0),
@@ -583,7 +564,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
     })
 }
 
-pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
+pub fn fit(recipe: &Recipe, key: Key) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let (spec, _) = facts(inputs)?;
@@ -599,7 +580,8 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
         return Err(format!(
             "fitting {} needs observations\n  give drops, velocities or times in [[observe]] blocks",
             key.path()
-        ));
+        )
+        .into());
     }
     let quantity = match key {
         Key::Bc => Quantity::BallisticCoefficientKgM2,
@@ -614,6 +596,14 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
             .iter()
             .find(|e| e.quantity == quantity)
             .expect("the fitted quantity is unknown");
+        if fitted.is_free() {
+            let what = format!("the fitted {}", build::name_of(quantity));
+            let free = run.solution.estimates().iter().filter(|e| e.is_free());
+            return Err(report::free(
+                run.spec,
+                &[(what, free.map(|e| e.quantity).collect())],
+            ));
+        }
         let shown = report::format_quantity(system, quantity, fitted.value, Some(fitted.sigma));
         out += &format!("\n  fitted       {} {shown}\n", build::name_of(quantity));
         if let Some(e) = before {
@@ -630,19 +620,4 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
         }
         Ok(out)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_weak_fits_fail_the_strict_check() {
-        assert!(fails_check(Status::WeaklyDetermined));
-        for good in [Status::Determined, Status::Overdetermined] {
-            assert!(!fails_check(good), "{good:?}");
-        }
-        // Distinct from an error (1) and a usage mistake (2, from clap).
-        assert_eq!(FAILED_CHECK_STATUS, 3);
-    }
 }

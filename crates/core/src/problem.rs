@@ -137,9 +137,9 @@ impl Quantity {
         }
     }
 
-    /// The 1σ uncertainty above which a solved value is too vague to rely on,
-    /// making the problem [weakly determined](crate::Status::WeaklyDetermined).
-    pub fn weak_sigma<R: Real>(self, value: R) -> R {
+    /// A typical 1σ: the scale of a meaningful change. An exact fact is met
+    /// to [`EXACT_FRACTION`] of it.
+    pub fn typical_sigma<R: Real>(self, value: R) -> R {
         let c = R::from_f64;
         match self {
             Quantity::MuzzleVelocityMps => value.abs() * c(0.02),
@@ -324,19 +324,18 @@ impl<R: Real> Fact<R> {
     /// that have none to give, and the scale on which exact facts are met:
     /// 0.1 mil for angles; the same angle times the distance for heights and
     /// windage at a distance (at least 1 mm), or 1 cm at other places; 1 m/s,
-    /// 1 ms, 1 m, 1 % of an energy, 0.01 of a Mach number. For an input, the
-    /// width of value that makes it
-    /// [too vague to rely on](Quantity::weak_sigma). The constants are in
+    /// 1 ms, 1 m, 1 % of an energy, 0.01 of a Mach number. For an input, or a
+    /// function of inputs, [`Quantity::typical_sigma`]. The constants are in
     /// this module.
     pub fn typical_sigma(&self) -> R {
         let c = R::from_f64;
         let (measure, at) = match self.subject {
-            Subject::Input(q) => return q.weak_sigma(self.value),
+            Subject::Input(q) => return q.typical_sigma(self.value),
             Subject::Derived(Derived::WindFromRad(_)) => {
-                return Quantity::CrosswindMps.weak_sigma(self.value);
+                return Quantity::CrosswindMps.typical_sigma(self.value);
             }
             Subject::Derived(Derived::SeaLevelPressurePa) => {
-                return Quantity::StationPressurePa.weak_sigma(self.value);
+                return Quantity::StationPressurePa.typical_sigma(self.value);
             }
             Subject::Measure(m, at) => (m, at),
         };

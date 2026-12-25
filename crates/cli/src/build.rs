@@ -22,6 +22,7 @@ fn start(q: Quantity, drag: DragModel) -> f64 {
             DragModel::G7 => 0.25 * 703.069_58,
         },
         Quantity::SightHeightM => 0.04,
+        Quantity::MassKg => 0.01,
         Quantity::TemperatureK => 288.15,
         Quantity::StationPressurePa => 101_325.0,
         Quantity::Humidity => 0.5,
@@ -92,9 +93,8 @@ pub struct Built {
     /// then one for each given value, in the same order.
     pub facts: Vec<Fact<f64>>,
     pub labels: Vec<Label>,
-    /// Whether the problem has each quantity: all but a mass or an altitude
-    /// that is not given.
-    has: [bool; Quantity::COUNT],
+    /// Whether a mass is given, so that energies are worth showing.
+    pub mass_given: bool,
     pub notes: Vec<String>,
     values: [f64; Quantity::COUNT],
     wind: Vec<WindSegment<f64>>,
@@ -399,16 +399,11 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
     let mut values = [0.0; Quantity::COUNT];
     let mut given_list = Vec::new();
     let mut inputs = Vec::new();
-    let mut has = [true; Quantity::COUNT];
     for (i, q) in QUANTITIES.into_iter().enumerate() {
         let (facts, from) = given(spec, q)?;
         values[i] = from.unwrap_or_else(|| start(q, drag));
         inputs.extend(facts.iter().map(|g| g.fact));
         given_list.extend(facts);
-        // The problem has a mass or an altitude only when one is given.
-        if matches!(q, Quantity::MassKg | Quantity::AltitudeM) {
-            has[i] = from.is_some();
-        }
     }
 
     // Elevation starts where it would be for a 100 m zero, so that events
@@ -450,17 +445,6 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         }
     }
     for o in &spec.observations {
-        if o.observed == Observed::Energy && !spec.given.contains_key(&Key::Mass) {
-            return Err(format!("{}: an observed energy needs load.mass", o.source));
-        }
-        if matches!(o.at, At::Crossing(c) if c.observed == Observed::Energy)
-            && !spec.given.contains_key(&Key::Mass)
-        {
-            return Err(format!(
-                "{}: an observation at an energy needs load.mass",
-                o.source
-            ));
-        }
         let mut obs = Fact::measure(event(o.at), measure(o.observed), o.value.si);
         if let Some(sigma) = o.value.sigma {
             obs.sigma = sigma;
@@ -485,7 +469,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         given: given_list,
         facts: observations.into_iter().chain(inputs).collect(),
         labels,
-        has,
+        mass_given: spec.given.contains_key(&Key::Mass),
         notes,
         values,
         wind: vec![WindSegment {
@@ -535,8 +519,16 @@ impl Built {
         let mut p = Problem::new(shot);
         p.weather = Some(weather);
         p.facts = &self.facts;
-        p.mass_kg = self.mass_kg();
-        p.altitude_m = self.has_value(Quantity::AltitudeM);
+        // Every problem has a mass, given or not: a value no fact is about
+        // is free, which matters only to answers that depend on it, such as
+        // energies. The altitude matters only to a sea-level pressure, and
+        // nothing else can ask about it.
+        p.mass_kg = Some(v(Quantity::MassKg));
+        p.altitude_m = self
+            .facts
+            .iter()
+            .any(|f| f.subject == Subject::Derived(Derived::SeaLevelPressurePa))
+            .then(|| v(Quantity::AltitudeM));
         p
     }
 
@@ -570,16 +562,6 @@ impl Built {
             Subject::Derived(d) => d.needs().contains(&q),
             Subject::Measure(..) => false,
         })
-    }
-
-    /// The value of `q` if the problem has it.
-    fn has_value(&self, q: Quantity) -> Option<f64> {
-        self.has[q as usize].then(|| self.value(q))
-    }
-
-    /// The projectile's mass, if given.
-    pub fn mass_kg(&self) -> Option<f64> {
-        self.has_value(Quantity::MassKg)
     }
 
     /// The value a quantity has before solving: given, or where it starts.

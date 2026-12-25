@@ -53,10 +53,10 @@ pub struct Found {
     /// What tells it apart, such as "rising"; may be empty.
     pub label: String,
     pub value: f64,
-    /// 1σ: infinite if not determined.
+    /// 1σ: infinite if it depends on something free.
     pub sigma: f64,
-    /// Too uncertain to rely on.
-    pub weak: bool,
+    /// The free unknowns it depends on.
+    pub free: Vec<Quantity>,
 }
 
 /// Every solution of a question, and notes on them.
@@ -72,14 +72,39 @@ pub struct Solutions {
 /// The answer to a question, in SI.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
-    /// A value and its 1σ uncertainty: infinite if the data does not
-    /// determine it.
-    Value { value: f64, sigma: f64 },
+    /// A value and its 1σ uncertainty: infinite if it depends on the free
+    /// unknowns listed.
+    Value {
+        value: f64,
+        sigma: f64,
+        free: Vec<Quantity>,
+    },
     /// The point never happens in the flight, followed for this many seconds:
     /// `settings.max_time`.
     Never(f64),
     /// Every solution: none, one or several.
     Set(Solutions),
+}
+
+impl Answer {
+    /// The free unknowns it depends on: none if the facts determine it.
+    pub fn free(&self) -> Vec<Quantity> {
+        match self {
+            Answer::Value { free, .. } => free.clone(),
+            Answer::Never(_) => Vec::new(),
+            Answer::Set(s) => s.found.iter().flat_map(|f| f.free.clone()).collect(),
+        }
+    }
+}
+
+/// The free unknowns a prediction depends on.
+pub fn free_of(s: &Solution<f64>, p: &Prediction<f64>) -> Vec<Quantity> {
+    s.estimates()
+        .iter()
+        .zip(p.free)
+        .filter(|&(_, free)| free)
+        .map(|(e, _)| e.quantity)
+        .collect()
 }
 
 /// The keys that can be asked for, and the quantity each is, with the sign
@@ -280,18 +305,6 @@ impl Ask {
         }
     }
 
-    pub fn needs_mass(&self) -> bool {
-        let energy_at = |at: &At| matches!(at, At::Crossing(c) if c.observed == Observed::Energy);
-        self.asked == Asked::Measure(Observed::Energy)
-            || match &self.query {
-                Query::At(at) => energy_at(at),
-                Query::Where(c) => c.observed == Observed::Energy,
-                Query::Inverse { condition, at } => {
-                    condition.observed == Observed::Energy || energy_at(at)
-                }
-            }
-    }
-
     /// The error for a solver failure while answering.
     fn error(&self, e: Error) -> String {
         match e {
@@ -314,6 +327,7 @@ impl Ask {
                 Ok(p) => Ok(Answer::Value {
                     value: p.value,
                     sigma: p.sigma,
+                    free: free_of(s, &p),
                 }),
                 Err(Error::NotReached) => {
                     let shot = s.shot().map_err(|e| self.error(e))?;
@@ -333,6 +347,7 @@ impl Ask {
             prediction: Prediction {
                 value: 0.0,
                 sigma: 0.0,
+                free: [false; backsight_core::problem::MAX_UNKNOWNS],
             },
         };
         let mut all = [blank; MAX_CROSSINGS];
@@ -352,7 +367,7 @@ impl Ask {
                 label: way(x.direction).into(),
                 value: x.prediction.value,
                 sigma: x.prediction.sigma,
-                weak: false,
+                free: free_of(s, &x.prediction),
             });
         }
         let name = noun(c.observed);
@@ -397,7 +412,7 @@ impl Ask {
             let rest = if sigma.is_finite() {
                 format!("  ±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
             } else {
-                "  not determined".into()
+                "  free".into()
             };
             return (fixed(value, 2), rest);
         }
@@ -434,7 +449,7 @@ impl Ask {
             };
             format!("{unit}  ±{}", fixed(spread, q))
         } else {
-            format!("{unit}  not determined")
+            format!("{unit}  free")
         };
         (shown, format!("{rest}{label}"))
     }
@@ -444,7 +459,7 @@ impl Ask {
     pub fn format(&self, answer: &Answer) -> (String, String) {
         match answer {
             Answer::Never(_) => ("none".into(), String::new()),
-            Answer::Value { value, sigma } => self.format_value(*value, *sigma),
+            Answer::Value { value, sigma, .. } => self.format_value(*value, *sigma),
             Answer::Set(s) => (count(s.found.len()), String::new()),
         }
     }
@@ -516,7 +531,7 @@ pub fn value_text(si: f64, unit: &str) -> String {
 /// The value of an answer in a unit, or None if it is not a single value.
 pub fn value_in(answer: &Answer, unit: &str) -> Option<(f64, f64)> {
     match answer {
-        Answer::Value { value, sigma } => {
+        Answer::Value { value, sigma, .. } => {
             Some((to_unit(*value, unit), to_unit_difference(*sigma, unit)))
         }
         _ => None,

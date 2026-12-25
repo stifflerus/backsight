@@ -56,6 +56,16 @@ fn fixing<R: Real>(p: &Problem<R>, unknown: &[Quantity], facts: &[Fact<R>]) -> V
     out
 }
 
+/// Whether the facts fix every unknown.
+fn determined<R: Real>(sol: &Solution<R>) -> bool {
+    sol.estimates().iter().all(|e| !e.is_free())
+}
+
+/// Whether the facts fix every unknown, with facts to spare.
+fn overdetermined(sol: &Solution<f64>) -> bool {
+    determined(sol) && sol.residuals().len() > sol.estimates().len()
+}
+
 fn estimate(sol: &Solution<f64>, q: Quantity) -> Estimate<f64> {
     *sol.estimate(q).unwrap()
 }
@@ -88,7 +98,7 @@ fn u1_zeroing_matches_forward_model() {
     let facts = fixing(&p, &[Elevation], &[zero(units::yards(100.0))]);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(determined(&sol));
     close(sol.estimates()[0].value, expected, 1e-10);
     // The zero's typical 0.1 mil σ becomes the elevation's.
     rel(sol.estimates()[0].sigma, 1e-4, 0.01);
@@ -150,7 +160,7 @@ fn u2_u3_recover_bc_and_muzzle_velocity() {
     let facts = fixing(&p, &[Elevation, Bc], &obs);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Overdetermined);
+    assert!(overdetermined(&sol));
     rel(estimate(&sol, Bc).value, BC, 1e-6); // Q3 asks for 0.1 %
     // U3: muzzle velocity.
     let mut s = wrong();
@@ -188,7 +198,7 @@ fn u4_velocities_at_two_distances() {
     let facts = fixing(&p, &[Velocity, Bc], &[speed(5.0), speed(500.0)]);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(determined(&sol));
     rel(estimate(&sol, Velocity).value, 823.0, 1e-6);
     rel(estimate(&sol, Bc).value, BC, 1e-5);
 }
@@ -287,10 +297,10 @@ fn u10_one_drop_leaves_bc_and_velocity_free() {
     let facts = fixing(&p, &[Elevation, Velocity, Bc], &obs);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Underdetermined);
+    assert!(!determined(&sol));
     assert_eq!(sol.rank(), 2);
     let (v, b) = (estimate(&sol, Velocity), estimate(&sol, Bc));
-    assert!(v.free && b.free && v.sigma.is_infinite());
+    assert!(v.is_free() && b.is_free());
     assert!(
         sol.worst().unwrap().normalized().abs() < 1e-4,
         "fits the data"
@@ -318,15 +328,15 @@ fn bc_and_pressure_are_indistinguishable() {
     let facts = fixing(&p, &[Bc, StationPressurePa], &obs);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Underdetermined);
-    assert!(sol.estimates().iter().all(|e| e.free));
+    assert!(!determined(&sol));
+    assert!(sol.estimates().iter().all(|e| e.is_free()));
     // A prior on pressure settles it.
     let mut with_prior = obs.clone();
     with_prior.push(Fact::input(StationPressurePa, 101_325.0, 300.0));
     let facts = fixing(&p, &[Bc], &with_prior);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Overdetermined);
+    assert!(overdetermined(&sol));
     rel(estimate(&sol, Bc).value, BC, 1e-6);
     // Drag sees only BC / density, so BC's uncertainty is that of the ratio
     // (as if pressure were exact) combined with that of pressure.
@@ -358,7 +368,7 @@ fn a_bad_observation_is_the_worst_of_the_closest_fit() {
 }
 
 #[test]
-fn weak_data_is_flagged() {
+fn weak_data_gives_a_wide_but_finite_uncertainty() {
     let t = truth::<f64>();
     let obs = [
         zero(units::yards(100.0)),
@@ -369,8 +379,10 @@ fn weak_data_is_flagged() {
     let facts = fixing(&p, &[Elevation, Bc], &obs);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::WeaklyDetermined);
-    assert!(estimate(&sol, Bc).weak && !estimate(&sol, Elevation).weak);
+    // Drops at 200 and 300 yd hardly tell BCs apart: more than ±10 %.
+    let bc = estimate(&sol, Bc);
+    assert!(bc.sigma.is_finite() && bc.sigma > 0.1 * bc.value);
+    assert!(estimate(&sol, Elevation).sigma < 1e-3);
 }
 
 #[test]
@@ -420,7 +432,7 @@ fn no_unknowns_just_checks_the_data() {
     let facts = fixing(&p, &[], &[drop_at(&t, 500.0)]);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Overdetermined);
+    assert!(overdetermined(&sol));
     assert!(sol.worst().unwrap().misfit.abs() < 1e-12);
 }
 
@@ -452,7 +464,7 @@ fn weather_and_events() {
     p.facts = &facts;
     let sol = p.solve().unwrap();
     close(sol.estimates()[0].value, 308.15, 1e-4);
-    assert_eq!(sol.status(), Status::Overdetermined);
+    assert!(overdetermined(&sol));
 }
 
 #[test]
@@ -493,7 +505,7 @@ fn single_precision_solves_too() {
     let facts = fixing(&p, &[Elevation, Velocity, Bc], &obs);
     p.facts = &facts;
     let double = p.solve().unwrap();
-    assert_eq!(single.status(), double.status());
+    assert_eq!(determined(&single), determined(&double));
     for (s, d) in single.estimates().iter().zip(double.estimates()) {
         // f32 adds ~0.05 mil of its own at 1000 m, the size of the noise
         // assumed, so the answers differ by up to about 1σ.
@@ -628,16 +640,31 @@ fn a_combination_wider_than_its_valid_range_is_free() {
     p.facts = &facts;
     assert_eq!(p.analyse().unwrap().free_count(), 1);
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Underdetermined);
+    assert!(!determined(&sol));
     let (e, b, w) = (
         estimate(&sol, Elevation),
         estimate(&sol, Bc),
         estimate(&sol, TailwindMps),
     );
-    assert!(b.free && w.free && !e.free);
+    assert!(b.is_free() && w.is_free() && !e.is_free());
     // The solver takes no steps along the free direction, so the tailwind
     // stays far from the ±100 m/s bound it would otherwise be driven to.
     assert!(w.value.abs() < 5.0, "{}", w.value);
+    // A prediction that depends on the free direction names its unknowns,
+    // and not the elevation, which the facts fix.
+    let far = sol
+        .predict(Event::distance(units::yards(1000.0)), Measure::SpeedMps)
+        .unwrap();
+    assert!(far.sigma.is_infinite());
+    let named = |p: &Prediction<f64>| -> Vec<Quantity> {
+        sol.estimates()
+            .iter()
+            .zip(p.free)
+            .filter(|&(_, f)| f)
+            .map(|(e, _)| e.quantity)
+            .collect()
+    };
+    assert_eq!(named(&far), [Bc, TailwindMps]);
 }
 
 #[test]
@@ -659,6 +686,7 @@ fn crossings_carry_uncertainty_and_agree_with_predictions() {
         prediction: Prediction {
             value: 0.0,
             sigma: 0.0,
+            free: [false; problem::MAX_UNKNOWNS],
         },
     };
     let mut out = [blank; 4];
@@ -814,7 +842,7 @@ fn a_wind_by_speed_and_direction_finds_the_crosswind_and_tailwind() {
     let mut p = p;
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(determined(&sol));
     close(
         estimate(&sol, CrosswindMps).value,
         -speed * from.sin(),
@@ -826,7 +854,7 @@ fn a_wind_by_speed_and_direction_finds_the_crosswind_and_tailwind() {
     let facts = fixing(&p, &[CrosswindMps, TailwindMps], &calm);
     p.facts = &facts;
     let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(determined(&sol));
     close(estimate(&sol, CrosswindMps).value, 0.0, 1e-6);
     close(estimate(&sol, TailwindMps).value, 0.0, 1e-6);
 }

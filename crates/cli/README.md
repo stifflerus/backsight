@@ -41,9 +41,8 @@ Options for every command but `presets`:
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
-| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an answer too uncertain to rely on, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
 
-Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
+Exit status: 0 for a result, 2 for input that can't be read (including a mistake in the command line), and 1 for the other two failures: facts that can't be met, or an answer that depends on something left free. See [When the solver refuses](#when-the-solver-refuses).
 
 Options for `solve`:
 
@@ -60,7 +59,7 @@ Options for `table`:
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
 | `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
 
-A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV, and so does the warning that a fit is weakly determined.
+A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV.
 
 ### Measures and places
 
@@ -251,33 +250,43 @@ Unknowns need somewhere for the solver to start: 800 m/s, a typical BC for the d
 
 ## When the solver refuses
 
-Every command counts a combination as free when the data cannot pin it down, including when it pins it down so loosely that a quantity's uncertainty is wider than its whole valid range. Each unknown involved comes with what would fix it:
+A run fails in one of three ways. Each goes to standard error and prints no numbers. Its first line names the failure, and each line after that stands alone and starts with a label, so a program can pick out what it needs, as `grep '^unmet: '` does.
+
+**unreadable** (exit status 2): an input can't be turned into a fact or question. The line says which and why:
 
 ```
-error: 1 free, but this command needs 0
-Free             what would fix it
-  BC             give load.bc, or observe at more distances
-  head/tailwind  give a wind, use @calm, or observe windage
+error: unreadable
+unreadable: --set load.bc: "0.3x": unknown unit "x"
 ```
 
-When the solver ends anywhere that does not meet the facts, every command stops with the same error and prints no numbers, since they would contradict what was given:
+**free** (exit status 1): an answer depends on a combination of unknowns that the facts leave free. That includes a combination they pin down so loosely that a quantity's uncertainty is wider than its whole valid range. Each answer is listed with the free unknowns it depends on, then what would fix each one:
 
 ```
-error: no solution found
+error: free
+free: "height at 300yd" (--ask): depends on head/tailwind
+hint: head/tailwind: give a wind, use @calm, or observe windage
+```
+
+Free unknowns that no answer depends on are not a failure. `solve` and `fit` list them as `free` beside what would fix them. For example, the mass is free when it isn't given, which matters only to energies. A command's own questions count as answers, and so does every column of a table.
+
+**unmet** (exit status 1): the solver ends anywhere that does not meet the facts. Every command stops with the same failure, since the numbers would contradict what was given:
+
+```
+error: unmet
 unmet: "time 57.0s+-1s at 600yd" (--observe): time: 0.793 s, not 57.000 s (56.2σ off)
 stopped: no small change fits any better
 hint: try another starting value or longer settings.max_time, or check the facts
 ```
 
-It goes to standard error, with exit status 1. Each line stands alone and starts with a label, so a program can pick out what it needs, as `grep '^unmet: '` does:
-
 | Label | Meaning |
 |---|---|
-| `error` | Always `no solution found`. |
+| `error` | Which failure: `unreadable`, `free` or `unmet`. |
+| `unreadable` | What can't be read, and why. |
+| `free` | An answer, where it was asked, and the free unknowns it depends on. |
 | `unmet` | A fact that is not met, where it was given, and what the closest trajectory did instead in the same quantity. One line each, and none if every fact is nearly met but the search could not finish. |
 | `stopped` | Why the search ended: no small change fits any better, a value hit its limit, it was still changing after the most trajectories allowed, or the first trajectory never got to where a fact is. In that last case only the facts it did not get to are listed. |
-| `hint` | What to try. |
+| `hint` | What to try, or what would fix a free unknown. |
 
-This does not mean that there is no solution. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer. One wrong fact pulls the closest trajectory away from the right ones too, so start with the one furthest off.
+An unmet fact does not mean that there is no solution. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer. One wrong fact pulls the closest trajectory away from the right ones too, so start with the one furthest off.
 
 A place that the solved bullet does not get to is not an error. It is answered `none`, or left out of a table, with `not reached in 30 s of flight (settings.max_time)`.

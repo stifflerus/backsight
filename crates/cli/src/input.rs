@@ -150,10 +150,7 @@ impl Key {
 
     /// Whether the solver can find it: only those can be `--free`.
     pub fn solvable(self) -> bool {
-        !matches!(
-            self,
-            Key::Zero | Key::Drag | Key::Mass | Key::Altitude | Key::Step | Key::MaxTime
-        )
+        !matches!(self, Key::Zero | Key::Drag | Key::Step | Key::MaxTime)
     }
 
     /// Whether an uncertainty is meaningful on it.

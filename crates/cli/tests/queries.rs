@@ -255,7 +255,7 @@ fn questions_that_cannot_be_evaluated_are_errors() {
         "--ask",
         "distance yd where energy=1000ft-lb",
     ])
-    .fails_with("needs load.mass");
+    .fails_with("depends on mass\nhint: mass: give load.mass");
     std_solve(&["--ask", "distance yd where speed=1000fps"]).fails_with("is not a condition");
     std_solve(&["--ask", "distance yd where energy"]).fails_with("give the value");
     std_solve(&["--ask", "distance yd where energy=1000"]).fails_with("no unit");
@@ -345,7 +345,7 @@ fn inverse_questions_agree_with_the_recipes() {
 }
 
 #[test]
-fn an_inverse_question_reports_weak_and_empty_answers() {
+fn an_inverse_question_reports_wide_and_empty_answers() {
     let r = std_solve(&[
         "--set",
         "wind.from_right=5mph",
@@ -357,8 +357,8 @@ fn an_inverse_question_reports_weak_and_empty_answers() {
         "weather.temperature F where velocity=1700fps at 800yd",
     ])
     .ok();
-    let weak = r.block("load.velocity where right = -20 in at 1000 yd: 1 solution");
-    assert!(weak[1].contains("weak"), "{weak:?}");
+    let wide = r.block("load.velocity where right = -20 in at 1000 yd: 1 solution");
+    assert!(wide[1].contains("±367"), "{wide:?}");
     let none = r.block("load.velocity where right = 2 in at 1000 yd: no solutions");
     assert!(
         none[1].contains("the distance right at 1000 yd stayed between"),
