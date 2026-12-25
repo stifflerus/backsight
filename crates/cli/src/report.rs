@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the commands print.
 use crate::build::{Built, Label, name_of};
+use crate::failure::Failure;
 use crate::input::{At, Key, Observed, Spec};
 use crate::units::{plain, to_unit, to_unit_difference};
-use backsight_core::{
-    Analysis, Error, Event, MISSED_SIGMAS, Measure, Quantity, Solution, Status, Stopped,
-};
+use backsight_core::{Analysis, Error, Event, MISSED_SIGMAS, Measure, Quantity, Solution, Stopped};
 use clap::ValueEnum;
 use std::fmt::Write;
 
@@ -84,6 +83,10 @@ impl System {
             Quantity::StationPressurePa if imperial => ("inHg", 2),
             Quantity::StationPressurePa => ("hPa", 1),
             Quantity::Humidity => ("%", 0),
+            Quantity::MassKg if imperial => ("gr", 1),
+            Quantity::MassKg => ("g", 2),
+            Quantity::AltitudeM if imperial => ("ft", 0),
+            Quantity::AltitudeM => ("m", 0),
             _ => ("", 3),
         }
     }
@@ -253,8 +256,10 @@ fn hint(q: Quantity, spec: &Spec) -> &'static str {
             "give a wind, use @calm, or observe windage"
         }
         Quantity::TemperatureK | Quantity::StationPressurePa | Quantity::Humidity => {
-            "give the weather, or use a preset such as @icao or @metro"
+            "give the weather, or a preset such as @icao or @metro"
         }
+        Quantity::MassKg => "give load.mass; only energies need it",
+        Quantity::AltitudeM => "give weather.altitude; only a sea-level pressure needs it",
         _ => "",
     }
 }
@@ -286,21 +291,16 @@ fn unknown_table(out: &mut String, heading: &str, unknowns: &[(Quantity, bool)],
 }
 
 /// A tip, when @std would give the three things most often missing at once.
-fn std_tip(out: &mut String, free: &[Quantity]) {
+fn std_tip(free: &[Quantity]) -> Option<&'static str> {
     let any = |qs: &[Quantity]| qs.iter().any(|q| free.contains(q));
-    if any(&[Quantity::LookAngleRad])
+    (any(&[Quantity::LookAngleRad])
         && any(&[Quantity::CrosswindMps, Quantity::TailwindMps])
         && any(&[
             Quantity::TemperatureK,
             Quantity::StationPressurePa,
             Quantity::Humidity,
-        ])
-    {
-        let _ = writeln!(
-            out,
-            "Tip          @std gives a level shot, no wind and the ICAO atmosphere at once"
-        );
-    }
+        ]))
+    .then_some("@std gives a level shot, no wind and the ICAO atmosphere at once")
 }
 
 /// How many are free, and what that means.
@@ -310,7 +310,7 @@ fn free_line(count: usize, involved: usize) -> String {
     } else {
         ""
     };
-    format!("Free         {count}{combination}: every command but check needs 0")
+    format!("Free         {count}{combination}: an answer that depends on it fails")
 }
 
 fn notes(out: &mut String, spec: &Spec, built: &Built) {
@@ -338,7 +338,7 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         );
         first = false;
     };
-    for key in [Key::Drag, Key::Zero, Key::Mass, Key::Step, Key::MaxTime] {
+    for key in [Key::Drag, Key::Zero, Key::Step, Key::MaxTime] {
         if let Some(e) = spec.given.get(&key) {
             let part = match (key, spec.drop_zero_height, spec.drop_zero_windage) {
                 (Key::Zero, true, true) => continue,
@@ -404,7 +404,9 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
             .map(|i| unknowns[i])
             .collect();
         let _ = writeln!(out, "{}", free_line(a.free_count(), free.len()));
-        std_tip(&mut out, &free);
+        if let Some(tip) = std_tip(&free) {
+            let _ = writeln!(out, "Tip          {tip}");
+        }
     }
     out
 }
@@ -427,16 +429,16 @@ pub fn error(e: Error) -> String {
 ///
 /// Each line stands alone, labelled with what it is, so that a program can
 /// pick out the ones it wants.
-pub fn no_solution(system: System, built: &Built, e: Error) -> String {
+pub fn no_solution(system: System, built: &Built, e: Error) -> Failure {
     let Error::NoSolution(why) = e else {
-        return error(e);
+        return Failure::Unreadable(error(e));
     };
     let unmet = match built.problem().closest() {
         Ok(fit) => missed(system, built, &fit),
         // It never got as far as a fit.
         Err(_) => unreached(system, built),
     };
-    let mut out = String::from("no solution found\n");
+    let mut out = String::new();
     let mut last = String::new();
     for (fact, did) in unmet {
         let line = format!("unmet: {fact}: {did}\n");
@@ -447,7 +449,9 @@ pub fn no_solution(system: System, built: &Built, e: Error) -> String {
         last = line;
     }
     out += &format!("stopped: {}\n", stopped(system, built, why));
-    out + "hint: try another starting value or longer settings.max_time, or check the facts"
+    Failure::Unmet(
+        out + "hint: try another starting value or longer settings.max_time, or check the facts",
+    )
 }
 
 /// Why a search for `built` stopped, naming a limit it hit.
@@ -531,7 +535,7 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     let e = match measure {
         // A flight knows no mass, so its energy comes from its speed.
         Measure::EnergyJ => {
-            let mass = built.mass_kg()?;
+            let mass = built.mass_given.then(|| built.value(Quantity::MassKg))?;
             let energy = |v: f64| 0.5 * mass * v * v;
             let e = extent(Measure::SpeedMps)?;
             backsight_core::Extent {
@@ -632,40 +636,44 @@ fn core_key(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Fails unless the solution determines every unknown.
-pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), String> {
-    if solution.status() != Status::Underdetermined {
-        return Ok(());
+/// The failure when answers depend on what the facts leave free: a line for
+/// each such answer, then what would fix each free unknown.
+pub fn free(spec: &Spec, answers: &[(String, Vec<Quantity>)]) -> Failure {
+    let mut out = String::new();
+    for (a, free) in answers {
+        let names: Vec<&str> = free.iter().map(|&q| name_of(q)).collect();
+        let _ = writeln!(out, "free: {a}: depends on {}", names.join(", "));
     }
-    let free: Vec<_> = solution
-        .estimates()
-        .iter()
-        .filter(|e| e.free)
-        .map(|e| e.quantity)
+    let free: Vec<Quantity> = crate::build::QUANTITIES
+        .into_iter()
+        .filter(|q| answers.iter().any(|(_, free)| free.contains(q)))
         .collect();
-    let count = solution.estimates().len() - solution.rank();
-    let mut out = format!("{count} free, but this command needs 0\n");
-    let rows: Vec<_> = free.iter().map(|&q| (q, true)).collect();
-    unknown_table(&mut out, "Free", &rows, spec);
-    std_tip(&mut out, &free);
-    Err(out.trim_end().to_string())
+    for &q in &free {
+        let _ = writeln!(out, "hint: {}: {}", name_of(q), hint(q, spec));
+    }
+    if let Some(tip) = std_tip(&free) {
+        let _ = writeln!(out, "hint: {tip}");
+    }
+    Failure::Free(out.trim_end().to_string())
 }
 
+/// How many facts were weighed, for how many unknowns, and how well they
+/// fit.
 pub fn status_line(s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
-    let worst = s.worst().map(|w| w.normalized().abs());
-    let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
-    match (s.status(), worst) {
-        (Status::Determined, _) => format!("Determined: {counts}, fitted exactly"),
-        (Status::Overdetermined, Some(x)) => {
-            format!("Overdetermined: {counts}, all fit within {x:.1}σ")
-        }
-        (Status::WeaklyDetermined, _) => format!(
-            "Weakly determined: {counts}\n  unknowns marked \"weak\" are too uncertain to rely on"
-        ),
-        (status, _) => format!("{status:?}: {counts}"),
-    }
+    let free = s.estimates().iter().filter(|e| e.is_free()).count();
+    let free = if free > 0 {
+        format!(" ({free} free)")
+    } else {
+        String::new()
+    };
+    format!(
+        "{m} fact{}, {n} unknown{}{free}, χ² {}",
+        plural(m),
+        plural(n),
+        fixed(s.chi_squared(), 2)
+    )
 }
 
 fn plural(n: usize) -> &'static str {
@@ -699,12 +707,7 @@ pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
                     .iter()
                     .map(|f| {
                         let (value, rest) = q.format_value(f.value, f.sigma);
-                        let weak = if f.weak {
-                            "weak: too uncertain to rely on"
-                        } else {
-                            ""
-                        };
-                        (f.label.clone(), value, rest, weak.to_string())
+                        (f.label.clone(), value, rest, String::new())
                     })
                     .collect();
                 for line in aligned(&found).lines() {
@@ -815,12 +818,8 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             let (unit, spread) = rest.split_once("  ").unwrap_or((&rest, ""));
             let (spread, side) = spread.split_once(' ').unwrap_or((spread, ""));
             let mut note = side.to_string();
-            if e.weak {
-                note = if note.is_empty() {
-                    "(weak)".into()
-                } else {
-                    format!("{note}  (weak)")
-                };
+            if e.is_free() {
+                note = hint(e.quantity, spec).to_string();
             }
             let rest = if spread.is_empty() {
                 unit.to_string()
@@ -834,6 +833,9 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
     let mut pairs = Vec::new();
     for i in 0..estimates.len() {
         for j in i + 1..estimates.len() {
+            if estimates[i].is_free() || estimates[j].is_free() {
+                continue;
+            }
             let r = s.correlation(i, j);
             if r.abs() >= 0.5 {
                 pairs.push(format!(
@@ -946,10 +948,6 @@ impl Column {
             )
     }
 
-    pub fn needs_mass(&self) -> bool {
-        !self.mach && self.what == Observed::Energy
-    }
-
     fn places(&self) -> usize {
         places(&self.unit)
     }
@@ -1007,14 +1005,17 @@ pub fn distance_places(start: f64, step: f64) -> usize {
 /// and a note on the rows left out if it does not reach them all.
 pub fn table(
     system: System,
+    spec: &Spec,
     s: &Solution<f64>,
     columns: &[Column],
     range: (f64, f64, f64),
     csv: bool,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>), Failure> {
     let (start, _, step) = range;
     let shot = s.shot().map_err(error)?;
-    let row_at = |d: f64| -> Result<Vec<(f64, f64)>, Error> {
+    // The free unknowns each column depends on, anywhere.
+    let mut free = vec![Vec::<Quantity>::new(); columns.len()];
+    let mut row_at = |d: f64| -> Result<Vec<(f64, f64)>, Error> {
         let mut row = Vec::new();
         for c in columns {
             let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
@@ -1023,12 +1024,17 @@ pub fn table(
                 row.push((f64::NAN, f64::NAN));
                 continue;
             }
+            let measure = if c.mach { Measure::Mach } else { c.measure() };
+            let p = s.predict(Event::distance(d), measure)?;
+            for q in crate::ask::free_of(s, &p) {
+                if !free[row.len()].contains(&q) {
+                    free[row.len()].push(q);
+                }
+            }
             if c.mach {
-                let m = s.predict(Event::distance(d), Measure::Mach)?;
-                row.push((m.value, m.sigma));
+                row.push((p.value, p.sigma));
                 continue;
             }
-            let p = s.predict(Event::distance(d), c.measure())?;
             row.push((
                 to_unit(p.value, &c.unit),
                 to_unit_difference(p.sigma, &c.unit),
@@ -1055,9 +1061,18 @@ pub fn table(
                 ));
                 break;
             }
-            Err(e) => return Err(error(e)),
+            Err(e) => return Err(error(e).into()),
         }
         distances.push(distance);
+    }
+    let free_columns: Vec<(String, Vec<Quantity>)> = columns
+        .iter()
+        .zip(free)
+        .filter(|(_, free)| !free.is_empty())
+        .map(|(c, free)| (format!("the {} column", c.header()), free))
+        .collect();
+    if !free_columns.is_empty() {
+        return Err(self::free(spec, &free_columns));
     }
 
     let places = distance_places(

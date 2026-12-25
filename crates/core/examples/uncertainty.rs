@@ -29,7 +29,7 @@ fn main() -> Result<(), Error> {
     truth.sight_height_m = 0.05;
     truth.elevation_rad = truth.zero_elevation(units::yards(100.0), 0.0)?;
 
-    println!("drops at (yd)        BC alone   BC with v0   v0 with BC   correlation  status");
+    println!("drops at (yd)        BC alone   BC with v0   v0 with BC   correlation  χ²");
     for yards in [
         &[200.0, 300.0][..],
         &[300.0, 600.0],
@@ -62,13 +62,13 @@ fn main() -> Result<(), Error> {
         };
         let (v, bc) = (0, 1); // registry order: velocity, then BC
         println!(
-            "{:20} {:7.1} %  {:9.1} %  {:9.1} %   {:9.3}    {:?}",
+            "{:20} {:7.1} %  {:9.1} %  {:9.1} %   {:9.3}    {:.1}",
             format!("{yards:?}"),
             rel(&a, Bc),
             rel(&b, Bc),
             rel(&b, V0),
             b.correlation(v, bc),
-            b.status()
+            b.chi_squared()
         );
     }
     Ok(())

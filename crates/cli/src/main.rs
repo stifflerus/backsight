@@ -11,12 +11,14 @@
 mod ask;
 mod build;
 mod commands;
+mod failure;
 mod input;
 mod invert;
 mod report;
 mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use failure::Failure;
 use report::{Angle, Column, System, Units};
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
@@ -27,7 +29,7 @@ use std::process::ExitCode;
     version,
     about = "Small arms exterior ballistics from what you know",
     after_help = "Files are TOML. Names starting with @ are presets: see `backsight presets`.\n\
-                  Anything not given is unknown. Only `check` runs with unknowns left free.\n\
+                  Anything not given is unknown. An answer that depends on a free one fails.\n\
                   dope, zero, mpbr, events and fit are recipes on `solve`; --explain shows how."
 )]
 struct Cli {
@@ -80,9 +82,6 @@ pub struct Inputs {
     /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
     #[arg(long, value_enum, hide_possible_values = true)]
     pub angle: Option<Angle>,
-    /// Exit 3 if an answer is too uncertain, or check finds free unknowns
-    #[arg(long)]
-    pub strict: bool,
 }
 
 impl Inputs {
@@ -187,7 +186,7 @@ fn presets() -> String {
     out
 }
 
-fn table(args: TableArgs) -> Result<String, String> {
+fn table(args: TableArgs) -> Result<String, Failure> {
     let system = args.inputs.system();
     let unit = system.distance();
     let range = match &args.range {
@@ -199,22 +198,17 @@ fn table(args: TableArgs) -> Result<String, String> {
     };
     commands::solved(&args.inputs, &commands::Plan::default(), |run| {
         let columns = if args.show.is_empty() {
-            report::default_columns(system, run.built.mass_kg().is_some())
+            report::default_columns(system, run.built.mass_given)
         } else {
             args.show
                 .iter()
                 .map(|c| Column::parse(c, system))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if run.built.mass_kg().is_none() && columns.iter().any(Column::needs_mass) {
-            return Err("the energy column needs load.mass".into());
-        }
-        let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;
+        let (table, note) =
+            report::table(system, run.spec, run.solution, &columns, range, args.csv)?;
         if args.csv {
             // Beside the CSV, not in it, so that the CSV stays readable.
-            if commands::fails_check(run.solution.status()) {
-                eprintln!("warning: {}", report::status_line(run.solution));
-            }
             if let Some(note) = note {
                 eprintln!("note: {note}");
             }
@@ -228,7 +222,7 @@ fn table(args: TableArgs) -> Result<String, String> {
     })
 }
 
-fn run(cli: Cli) -> Result<String, String> {
+fn run(cli: Cli) -> Result<String, Failure> {
     match cli.command {
         Command::Presets => Ok(presets()),
         Command::Check(inputs) => {
@@ -239,9 +233,6 @@ fn run(cli: Cli) -> Result<String, String> {
                 .problem()
                 .analyse()
                 .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-            if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
-                commands::fail_check();
-            }
             Ok(report::check(&spec, &built, &analysis))
         }
         Command::Solve(args) => {
@@ -282,16 +273,15 @@ fn emit(to: &mut impl Write, out: &str) -> std::io::Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(out) => match emit(&mut std::io::stdout().lock(), &out) {
-            Ok(()) if commands::check_failed() => ExitCode::from(commands::FAILED_CHECK_STATUS),
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: writing the output: {e}");
                 ExitCode::FAILURE
             }
         },
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
+        Err(failure) => {
+            eprintln!("{}", failure.text());
+            ExitCode::from(failure.status())
         }
     }
 }

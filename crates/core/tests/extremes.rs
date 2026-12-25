@@ -136,7 +136,7 @@ fn steep_angles_still_give_two_crossings() {
 }
 
 #[test]
-fn a_zero_one_inch_away_needs_a_steep_bore_and_is_weak() {
+fn a_zero_one_inch_away_needs_a_steep_bore_and_is_vague() {
     // To rise 1.9 in over 1 in, the bore points about 62° above the sight.
     let sol = zero_by_solver(load(), units::inches(1.0));
     close(sol, (1.9_f64).atan(), 1e-3);
@@ -461,16 +461,16 @@ fn solve_from(
 }
 
 #[test]
-fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
+fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_vague() {
     let obs = |yards: f64| [zero(units::yards(yards)).with_sigma(units::inches(0.0036 * yards))];
     let unknowns = [Elevation, Velocity];
     // Elevation alone is determined at 2000 yd.
     let far = obs(2000.0);
     let sol = solve_from(load(), &far, &unknowns[..1]);
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(sol.estimates().iter().all(|e| !e.is_free()));
     let mil = units::to_mil(sol.estimates()[0].value);
     assert!((30.0..45.0).contains(&mil), "{mil}");
-    // At 5000 yd, a 15 fps uncertainty in velocity makes elevation weak.
+    // At 5000 yd, a 15 fps uncertainty in velocity makes elevation vague.
     let prior = [
         zero(units::yards(5000.0)).with_sigma(units::inches(18.0)),
         Fact::measure(
@@ -481,8 +481,9 @@ fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
         .with_sigma(units::feet_per_second(15.0)),
     ];
     let sol = solve_from(load(), &prior, &unknowns);
-    assert_eq!(sol.status(), Status::WeaklyDetermined);
-    assert!(estimate(&sol, Elevation).weak);
+    // Known to no better than 1 mrad, yet still known.
+    let e = estimate(&sol, Elevation);
+    assert!(e.sigma.is_finite() && e.sigma > 1e-3, "{}", e.sigma);
 }
 
 #[test]
@@ -531,7 +532,7 @@ fn bc_and_velocity_from_a_time_and_a_speed_downrange() {
     start.muzzle_velocity_mps = 800.0;
     start.drag = Drag::table(&G7, BallisticCoefficient::from_lb_in2(0.25));
     let sol = solve_from(start, &obs, &unknowns);
-    assert_eq!(sol.status(), Status::Determined);
+    assert!(sol.estimates().iter().all(|e| !e.is_free()));
     close(
         estimate(&sol, Bc).value,
         BallisticCoefficient::from_lb_in2(0.315).kg_m2(),

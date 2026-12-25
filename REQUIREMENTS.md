@@ -62,15 +62,13 @@ The registry is fixed at build time. User-defined quantities and equations are o
 
 ### 4.2 Solving
 
-- **F10** Must classify every problem by the independent information in the data, **not by counting equations**:
+- **F10** Must tell what the facts determine by the independent information in them, **not by counting equations**. Every answer carries its 1σ, which is infinite where it depends on a combination of unknowns the facts leave free. Free unknowns that no answer depends on are no failure. A run fails in only three ways:
 
-| Status | Meaning | Behaviour |
+| Failure | Meaning | Exit status |
 |---|---|---|
-| Determined | Data fixes all unknowns | Solve |
-| Overdetermined | More data than unknowns | Weighted least-squares fit, report residuals |
-| Weakly determined | Solvable, but uncertainty is large | Solve **and warn** |
-| Underdetermined | Some combination is free | Report which quantities are free; allow sweeps |
-| No solution found | The closest fit misses the data | Fail, and report every constraint it misses |
+| unreadable | An input can't be turned into a fact or question | 2 |
+| unmet | The closest fit found misses some facts | 1, listing every fact it misses |
+| free | An answer depends on something the facts leave free | 1, listing each such answer and what would fix it |
 
 - **F11** Must report uncertainty for each solved quantity, and the correlation between them.
 - **F12** Must handle multiple solutions (low/high arc, near/far zero) through an explicit choice, never an arbitrary one.

@@ -260,21 +260,18 @@ fn a_table_past_reach_keeps_the_rows_reached() {
 }
 
 #[test]
-fn a_csv_table_warns_like_the_text_table() {
-    let csv = |extra: &[&str]| {
-        let r = std_run("csv-warn", "table", &[extra, &["--csv"]].concat()).ok();
-        assert!(r.out.starts_with("distance_yd,"), "{}", r.out);
-        assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
-        r.err
-    };
-    // The warning is the one the text table prints, kept out of the CSV.
-    let weak = ["--set", "rifle.zero=5000yd"];
-    let warning = "Weakly determined";
-    std_run("csv-warn", "table", &weak).ok().line(warning, "");
-    let err = csv(&weak);
-    assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
+fn a_csv_table_fails_like_the_text_table() {
+    let r = std_run("csv-free", "table", &["--csv"]).ok();
+    assert!(r.out.starts_with("distance_yd,"), "{}", r.out);
+    assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
     // Nothing to say about a sound fit.
-    assert_eq!(csv(&[]), "");
+    assert_eq!(r.err, "");
+    // A table that depends on something free is the same failure either way.
+    let free = ["--free", "load.velocity"];
+    let text = std_run("csv-free", "table", &free).fails_with("error: free\n");
+    let csv = std_run("csv-free", "table", &[&free[..], &["--csv"]].concat());
+    assert_eq!(csv.err, text.err);
+    assert!(csv.out.is_empty() && text.out.is_empty());
 }
 
 #[test]
@@ -498,7 +495,7 @@ fn range_table_values_line_up_when_the_uncertainty_grows() {
     let rows: Vec<&str> = r
         .out
         .lines()
-        .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()) && l.contains('±'))
         .collect();
     assert_eq!(rows.len(), 5, "{}", r.out);
     let has = |s: &str| rows.iter().any(|l| l.contains(s));
@@ -727,7 +724,8 @@ fn energy_needs_a_mass() {
             "energy at 100yd",
         ],
     )
-    .fails_with("needs load.mass");
+    .fails_with("free: \"energy at 100yd\" (--ask): depends on mass\n")
+    .fails_with("hint: mass: give load.mass");
 }
 
 // ---- observations and fitting ----
@@ -744,7 +742,7 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
         &["--observe", "distance 900yd at mach 5"],
     )
     .fails_with(first)
-    .fails_with("error: no solution found\nunmet: ")
+    .fails_with("error: unmet\nunmet: ")
     .fails_with("\nunmet: \"distance 900yd at mach 5\" (--observe): mach: from 2.43 down to 0.4")
     .fails_with(limit)
     .fails_with(hint);
@@ -841,7 +839,7 @@ fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("error: no solution found\n")
+    .fails_with("error: unmet\n")
     .fails_with("\nstopped: no small change fits any better\n")
     .fails_with("\nunmet: rifle.zero = \"100yd\" (tikka.toml:4): height: ")
     .fails_with("\nunmet: \"elevation -5mil at 600yd\" (--observe): elevation: ")
@@ -866,7 +864,7 @@ fn malformed_observations_are_refused() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("no solution found");
+    .fails_with("error: unmet");
 }
 
 #[test]
@@ -928,7 +926,7 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
     let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
     std_run("lobbed", "solve", &steep)
         .ok()
-        .line("Overdetermined", "all fit within");
+        .line("4 facts, 2 unknowns", "");
 }
 
 #[test]
@@ -938,7 +936,7 @@ fn an_observation_too_loose_to_matter_leaves_the_unknown_free() {
         "fit bc",
         &["--observe", "elevation 3.9mil+-1000mil at 600yd"],
     )
-    .fails_with("1 free");
+    .fails_with("free: the fitted BC: depends on BC");
 }
 
 #[test]
@@ -985,7 +983,7 @@ fn an_empty_file_is_fine_to_check() {
     let d = dir("empty", &[("empty.toml", b"")]);
     run_in(&d, &["check", "empty.toml", "@std"])
         .ok()
-        .line("Free", "5: every command but check needs 0")
+        .line("Free", "6: an answer that depends on it fails")
         .line("muzzle velocity", "give load.velocity")
         .line("sight height", "give rifle.sight_height");
 }
@@ -1157,37 +1155,38 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 #[test]
-fn strict_exits_3_when_the_result_fails_its_own_check() {
-    let code = |test: &str, command: &str, rest: &[&str]| {
-        let d = dir(test, &[]);
-        let mut args = vec![command, "tikka.toml", "eldm-140.toml"];
+fn each_failure_has_its_own_exit_status() {
+    let code = |rest: &[&str]| {
+        let d = dir("status", &[]);
+        let mut args = vec!["solve", "tikka.toml", "eldm-140.toml"];
         args.extend_from_slice(rest);
         let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
             .args(&args)
             .current_dir(&d)
             .output()
             .unwrap();
-        (
-            o.status.code(),
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-        )
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        (o.status.code(), err.lines().next().map(str::to_owned))
     };
-    // A weak answer is printed either way, but only --strict says so in the
-    // exit status.
-    let weak = ["@std", "--set", "rifle.zero=5000yd"];
-    let (plain, out) = code("strict", "solve", &weak);
-    assert_eq!(plain, Some(0));
-    assert!(out.contains("Weakly determined"), "{out}");
-    let (strict, again) = code("strict", "solve", &[&weak[..], &["--strict"]].concat());
-    assert_eq!((strict, again), (Some(3), out));
-    // Recipes too.
-    let dope = [&weak[..], &["--at", "300yd", "--strict"]].concat();
-    assert_eq!(code("strict", "dope", &dope).0, Some(3));
-    // A good fit passes.
-    assert_eq!(code("strict", "solve", &["@std", "--strict"]).0, Some(0));
-    // check fails it when unknowns are left free: here, all the weather.
-    assert_eq!(code("strict", "check", &["--strict"]).0, Some(3));
-    assert_eq!(code("strict", "check", &["@std", "--strict"]).0, Some(0));
+    let first = |s: &str| Some(s.to_string());
+    assert_eq!(code(&["@std"]), (Some(0), None));
+    // Input it can't read, like a mistake in the command line.
+    assert_eq!(
+        code(&["@std", "--set", "load.bc=0.3x"]),
+        (Some(2), first("error: unreadable"))
+    );
+    // Facts the fit can't meet.
+    assert_eq!(
+        code(&["@std", "--set", "rifle.elevation=2mil"]),
+        (Some(1), first("error: unmet"))
+    );
+    // An answer that depends on something free: here, the weather.
+    assert_eq!(
+        code(&["@level", "@calm", "--ask", "height at 300yd"]),
+        (Some(1), first("error: free"))
+    );
+    // Free unknowns no answer depends on are no failure.
+    assert_eq!(code(&["@level", "@calm"]).0, Some(0));
 }
 
 // ---- --set, --free and --drop ----
@@ -1225,7 +1224,7 @@ fn contradictory_flags_are_refused() {
 
 #[test]
 fn some_keys_cannot_be_freed() {
-    for key in ["load.mass", "load.drag", "settings.step"] {
+    for key in ["load.drag", "settings.step"] {
         std_run("unfree", "check", &["--free", key])
             .fails_with("not something the solver can find");
     }
@@ -1296,7 +1295,6 @@ fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
         ("dope", &["--at", "300yd"]),
         ("events", &[]),
         ("zero", &[]),
-        ("solve", &["--strict"]),
     ];
     for (command, extra) in commands {
         let r = std_run("elev-zero", command, &[&wrong[..], extra].concat());
@@ -1316,13 +1314,14 @@ fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
 fn a_limit_hit_is_named_even_when_every_fact_is_nearly_met() {
     let facts = ["--observe", "velocity 2705fps+-1 at 600yd"];
     let r = std_run("at-limit", "fit bc", &facts)
-        .fails_with("no solution found\nstopped: BC hit its limit, ");
-    assert!(!r.err.contains("unmet"), "{}", r.err);
+        .fails_with("error: unmet\nstopped: BC hit its limit, ");
+    assert!(!r.err.contains("\nunmet:"), "{}", r.err);
 }
 
 /// Prose is laid out a fact to a line, so the commands below, on the sample
 /// files, fit an 80-column terminal without relying on its wrapping. A fact
-/// not met is kept on one line however long it is, for programs to read.
+/// not met, an answer that depends on something free, or input that can't be
+/// read is kept on one line however long it is, for programs to read.
 #[test]
 fn prose_fits_in_eighty_columns() {
     let d = dir("width", &[]);
@@ -1400,7 +1399,12 @@ fn prose_fits_in_eighty_columns() {
     for args in cases {
         let r = run_in(&d, args);
         let lines = r.out.lines().chain(r.err.lines());
-        for line in lines.filter(|l| !l.starts_with("unmet: ")) {
+        let labelled = |l: &&str| {
+            ["unmet: ", "free: ", "unreadable: "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        };
+        for line in lines.filter(|l| !labelled(l)) {
             assert!(
                 line.chars().count() <= 80,
                 "{args:?} prints a line of {}:\n{line}",
@@ -1531,7 +1535,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
         "rifle.sight_height",
         "shot.look_angle, or use @level",
         "a wind, use @calm, or observe windage",
-        "the weather, or use a preset",
+        "the weather, or a preset",
         "@std gives a level shot, no wind and the ICAO atmosphere at once",
     ] {
         assert!(r.out.contains(hint), "{hint:?} in\n{}", r.out);
@@ -1558,17 +1562,17 @@ fn a_two_thousand_yard_zero_is_determined() {
         &["--set", "rifle.zero=2000yd", "--angle", "mil"],
     )
     .ok();
-    r.line("Determined", "fitted exactly");
+    r.line("3 facts, 3 unknowns", "χ² 0.00");
     let elevation = answer(&r, "elevation");
     assert!((30.0..45.0).contains(&elevation), "{}", r.out);
 }
 
 #[test]
-fn a_five_thousand_yard_zero_is_weak() {
+fn a_five_thousand_yard_zero_is_vague_but_known() {
+    // The 15 fps spread in velocity spreads the elevation over 7 moa.
     std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
         .ok()
-        .line("Weakly determined", "")
-        .line("elevation", "(weak)");
+        .line("elevation", "±6.77");
 }
 
 #[test]

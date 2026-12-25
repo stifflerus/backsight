@@ -63,7 +63,8 @@
 //! problem.facts = &facts;
 //!
 //! let solution = problem.solve()?;
-//! assert_eq!(solution.status(), Status::Overdetermined);
+//! // Three facts weighed for two unknowns: one more than needed.
+//! assert_eq!(solution.residuals().len(), 3);
 //! let fitted = solution.estimate(Quantity::BallisticCoefficientKgM2).unwrap();
 //! let bc = BallisticCoefficient::from_kg_m2(fitted.value).lb_in2();
 //! assert!((0.29..0.31).contains(&bc));
@@ -95,6 +96,6 @@ pub use problem::{Arc, Derived, Fact, Measure, Problem, Quantity, Subject, Weath
 pub use real::Real;
 pub use shot::{Shot, WindSegment};
 pub use solve::{
-    Analysis, Crossing, Crossings, Estimate, MISSED_SIGMAS, Prediction, Residual, Solution, Status,
+    Analysis, Crossing, Crossings, Estimate, MISSED_SIGMAS, Prediction, Residual, Solution,
 };
 pub use vec3::Vec3;

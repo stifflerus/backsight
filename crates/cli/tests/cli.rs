@@ -147,7 +147,7 @@ fn bc_is_recovered_from_drops() {
     let bc: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert!((bc - 0.315).abs() < 0.0015, "{line}");
     assert!(
-        r.out.starts_with("freed") && r.out.contains("Overdetermined"),
+        r.out.starts_with("freed") && r.out.contains("4 facts, 3 unknowns, χ² 0.00"),
         "{}",
         r.out
     );
@@ -205,7 +205,7 @@ fn check_counts_what_is_free() {
     );
     assert!(
         r.out
-            .contains("Free         1 (one combination): every command")
+            .contains("Free         1 (one combination): an answer that depends on it fails")
             && fixes(
                 &r.out,
                 "muzzle velocity",
@@ -215,20 +215,33 @@ fn check_counts_what_is_free() {
         "{}",
         r.out
     );
+    // Solving says so, and fails only for an answer that depends on it.
+    let free = ["--free", "load.bc", "--free", "load.velocity"];
+    let r = run(&d, &[&["solve"][..], &args, &free].concat());
+    assert!(r.ok && r.out.contains("(2 free)"), "{}{}", r.out, r.err);
+    let r = run(
+        &d,
+        &[&["solve"][..], &args, &free, &["--ask", "height at 600yd"]].concat(),
+    );
+    assert!(r.ok, "{}", r.err);
     let r = run(
         &d,
         &[
             &["solve"][..],
             &args,
-            &["--free", "load.bc", "--free", "load.velocity"],
+            &free,
+            &["--ask", "velocity at 600yd"],
         ]
         .concat(),
     );
-    assert!(
-        !r.ok && r.err.contains("1 free, but this command needs 0"),
-        "{}",
-        r.err
+    assert_eq!(
+        r.err,
+        "error: free\n\
+         free: \"velocity at 600yd\" (--ask): depends on muzzle velocity, BC\n\
+         hint: muzzle velocity: give load.velocity, or observe a velocity\n\
+         hint: BC: give load.bc, or observe at more distances\n"
     );
+    assert!(!r.ok && r.out.is_empty());
 }
 
 #[test]
@@ -323,7 +336,7 @@ fn set_replaces_and_free_removes() {
     );
     let r = run(
         &d,
-        &[&["check"][..], &base, &["--free", "load.mass"]].concat(),
+        &[&["check"][..], &base, &["--free", "settings.step"]].concat(),
     );
     assert!(
         !r.ok && r.err.contains("not something the solver can find"),
@@ -467,7 +480,7 @@ fn a_misread_observation_is_listed_as_not_met() {
     );
     assert!(!r.ok && r.out.is_empty(), "{}", r.out);
     assert!(
-        r.err.starts_with("error: no solution found\nunmet: ")
+        r.err.starts_with("error: unmet\nunmet: ")
             && r.err
                 .lines()
                 .any(|l| l.contains("mil +- 0.05 at 700 yd\" (day.toml:")),
@@ -681,10 +694,10 @@ fn recipe_and_explained(d: &PathBuf, args: &[&str]) -> (String, Vec<String>) {
     (r.out, solved)
 }
 
-/// The fit's status line, such as "Determined: 3 constraints, ...".
+/// The fit's status line, such as "3 facts, 3 unknowns, χ² 0.00".
 fn status_line(out: &str) -> &str {
     out.lines()
-        .find(|l| l.contains(" constraints, "))
+        .find(|l| l.contains(" unknown"))
         .unwrap_or_else(|| panic!("no status line in\n{out}"))
 }
 
@@ -958,7 +971,7 @@ fn drop_removes_constraints() {
         r.out
     );
     assert!(
-        r.out.contains("Free         1: every command")
+        r.out.contains("Free         1: an answer")
             && fixes(&r.out, "elevation", "give rifle.zero, or observe drops")
             && fixes(&r.out, "azimuth", "found from the data"),
         "{}",
@@ -1007,7 +1020,7 @@ fn check_reports_a_missing_drag_model() {
     assert!(r.out.contains("Missing      load.drag"), "{}", r.out);
     assert_eq!(
         unknowns(&r.out),
-        ["muzzle velocity", "BC", "elevation", "azimuth"],
+        ["muzzle velocity", "BC", "elevation", "azimuth", "mass"],
         "{}",
         r.out
     );
@@ -1021,6 +1034,8 @@ fn check_reports_a_missing_drag_model() {
             "load.velocity=2710 fps",
             "--set",
             "load.bc=0.3",
+            "--set",
+            "load.mass=140gr",
         ],
     );
     assert!(
@@ -1041,7 +1056,7 @@ fn std_is_suggested_when_all_three_are_missing() {
     let d = dir("suggest", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
     let r = run(&d, &["mpbr", "rifle.toml", "load.toml", "--vital", "8 in"]);
     assert!(
-        !r.ok && r.err.contains("Tip          @std gives a level shot"),
+        !r.ok && r.err.contains("hint: @std gives a level shot"),
         "{}",
         r.err
     );

@@ -15,7 +15,7 @@ use crate::commands::{Plan, changes};
 use crate::input::{self, Key, Source};
 use crate::report::{self, describe_at};
 use crate::units::{plain, to_unit};
-use backsight_core::{Error, Fact, Quantity, Solution, Status};
+use backsight_core::{Error, Fact, Quantity, Solution};
 
 /// Points in the scan of an input's range.
 const SCAN: usize = 64;
@@ -179,12 +179,6 @@ pub fn answer(
             Err(e) => return Err(fail(report::error(e))),
         };
         let estimate = solution.estimates()[index];
-        if solution.status() == Status::Underdetermined {
-            return Err(fail(format!(
-                "the condition does not fix {}: other unknowns can make up for it",
-                key.path()
-            )));
-        }
         let tolerance = (hi - lo).abs().max(held.abs() * 1e-9);
         if out
             .found
@@ -197,7 +191,12 @@ pub fn answer(
             label: String::new(),
             value: sign * estimate.value,
             sigma: estimate.sigma,
-            weak: estimate.weak,
+            free: solution
+                .estimates()
+                .iter()
+                .filter(|e| estimate.is_free() && e.is_free())
+                .map(|e| e.quantity)
+                .collect(),
         });
     }
     out.found
