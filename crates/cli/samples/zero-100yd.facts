@@ -1,0 +1,4 @@
+# A zero at 100 yd: where this rifle and load hit the point of aim.
+# A zero belongs to a rifle with one load, so it is a file of its own.
+height at 100yd = 0in
+right at 100yd  = 0in

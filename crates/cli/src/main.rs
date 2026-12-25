@@ -11,14 +11,18 @@
 mod ask;
 mod build;
 mod commands;
+mod facts;
+mod failure;
 mod input;
-mod invert;
+mod lines;
 mod report;
 mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use failure::Failure;
+use lines::Printed;
 use report::{Angle, Column, System, Units};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -26,8 +30,9 @@ use std::process::ExitCode;
     name = "backsight",
     version,
     about = "Small arms exterior ballistics from what you know",
-    after_help = "Files are TOML. Names starting with @ are presets: see `backsight presets`.\n\
-                  Anything not given is unknown. Only `check` runs with unknowns left free.\n\
+    next_line_help = true,
+    after_help = "Files hold fact lines. Names starting with @ are presets (`backsight presets`).\n\
+                  Anything not given is unknown. An answer that depends on a free one fails.\n\
                   dope, zero, mpbr, events and fit are recipes on `solve`; --explain shows how."
 )]
 struct Cli {
@@ -59,30 +64,21 @@ enum Command {
 
 #[derive(Args, Clone)]
 pub struct Inputs {
-    /// Problem files and @presets, merged; give each fact once
+    /// Fact files and @presets, read in order
     #[arg(required = true, value_name = "FILE|@PRESET")]
     pub files: Vec<String>,
-    /// Give or replace a fact, e.g. --set load.bc=0.30lb/in2
-    #[arg(long = "set", value_name = "KEY=VALUE")]
-    pub set: Vec<String>,
-    /// Make a given fact unknown, e.g. --free load.bc (or --free wind)
-    #[arg(long = "free", value_name = "KEY")]
-    pub free: Vec<String>,
-    /// Remove a fact or constraint, e.g. --drop rifle.zero.height
-    #[arg(long = "drop", value_name = "KEY")]
+    /// A fact, e.g. "height at 100yd = 0in" (:= replaces)
+    #[arg(long = "fact", value_name = "LINE")]
+    pub fact: Vec<String>,
+    /// Forget a subject, e.g. load.bc, wind or "right at 100yd"
+    #[arg(long = "drop", value_name = "WHAT")]
     pub drop: Vec<String>,
-    /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
-    #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
-    pub observe: Vec<String>,
-    /// Units for results: imperial or metric
+    /// Result units, imperial or metric
     #[arg(long, value_enum, default_value_t = Units::Imperial, hide_possible_values = true)]
     pub units: Units,
-    /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
+    /// Dial angles in moa or mil [default: moa if imperial]
     #[arg(long, value_enum, hide_possible_values = true)]
     pub angle: Option<Angle>,
-    /// Exit 3 if an answer is too uncertain, or check finds free unknowns
-    #[arg(long)]
-    pub strict: bool,
 }
 
 impl Inputs {
@@ -106,7 +102,7 @@ pub struct Recipe {
 struct SolveArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// A question, e.g. --ask "distance yd at far zero"; repeat for more
+    /// A question, e.g. "distance yd at far zero"; repeatable
     #[arg(long = "ask", value_name = "QUESTION")]
     ask: Vec<String>,
 }
@@ -124,9 +120,6 @@ struct TableArgs {
     /// A column and optional unit, e.g. --show "elevation moa"; repeatable
     #[arg(long = "show", value_name = "COLUMN [UNIT]")]
     show: Vec<String>,
-    /// Write CSV, with an uncertainty column after each value
-    #[arg(long)]
-    csv: bool,
 }
 
 #[derive(Args)]
@@ -187,7 +180,7 @@ fn presets() -> String {
     out
 }
 
-fn table(args: TableArgs) -> Result<String, String> {
+fn table(args: TableArgs) -> Result<Printed, Failure> {
     let system = args.inputs.system();
     let unit = system.distance();
     let range = match &args.range {
@@ -199,38 +192,24 @@ fn table(args: TableArgs) -> Result<String, String> {
     };
     commands::solved(&args.inputs, &commands::Plan::default(), |run| {
         let columns = if args.show.is_empty() {
-            report::default_columns(system, run.built.mass_kg.is_some())
+            report::default_columns(system, run.built.mass_given)
         } else {
             args.show
                 .iter()
                 .map(|c| Column::parse(c, system))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if run.built.mass_kg.is_none() && columns.iter().any(Column::needs_mass) {
-            return Err("the energy column needs load.mass".into());
-        }
-        let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;
-        if args.csv {
-            // Beside the CSV, not in it, so that the CSV stays readable.
-            if commands::fails_check(run.solution.status()) {
-                eprintln!("warning: {}", report::status_line(run.solution));
-            }
-            if let Some(note) = note {
-                eprintln!("note: {note}");
-            }
-            return Ok(table);
-        }
-        let mut out = report::table_summary(run.spec, run.built, run.solution) + &table;
-        if let Some(note) = note {
-            out += &format!("\n  {note}\n");
-        }
-        Ok(out)
+        let (table, note) = report::table(system, run.spec, run.solution, &columns, range)?;
+        Ok(Printed {
+            out: lines::comment(&report::status_line(run.solution)) + &table,
+            notes: note.into_iter().collect(),
+        })
     })
 }
 
-fn run(cli: Cli) -> Result<String, String> {
+fn run(cli: Cli) -> Result<Printed, Failure> {
     match cli.command {
-        Command::Presets => Ok(presets()),
+        Command::Presets => Ok(presets().into()),
         Command::Check(inputs) => {
             let changes = commands::changes(&inputs, &commands::Plan::default());
             let spec = input::gather(&inputs.files, &changes)?;
@@ -239,10 +218,10 @@ fn run(cli: Cli) -> Result<String, String> {
                 .problem()
                 .analyse()
                 .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-            if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
-                commands::fail_check();
-            }
-            Ok(report::check(&spec, &built, &analysis))
+            Ok(Printed {
+                out: report::check(inputs.system(), &spec, &built, &analysis),
+                notes: report::notes_of(&spec, &built),
+            })
         }
         Command::Solve(args) => {
             let plan = commands::Plan {
@@ -251,8 +230,14 @@ fn run(cli: Cli) -> Result<String, String> {
             };
             let system = args.inputs.system();
             commands::solved(&args.inputs, &plan, |run| {
-                Ok(report::solve(system, run.spec, run.built, run.solution)
-                    + &report::answers(&run.answers))
+                let (answers, notes) = report::answers(&run.answers);
+                Ok(Printed {
+                    out: lines::followed_by(
+                        &report::solve(system, run.spec, run.built, run.solution),
+                        &answers,
+                    ),
+                    notes,
+                })
             })
         }
         Command::Table(args) => table(args),
@@ -281,17 +266,28 @@ fn emit(to: &mut impl Write, out: &str) -> std::io::Result<()> {
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(out) => match emit(&mut std::io::stdout().lock(), &out) {
-            Ok(()) if commands::check_failed() => ExitCode::from(commands::FAILED_CHECK_STATUS),
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("error: writing the output: {e}");
-                ExitCode::FAILURE
+        Ok(printed) => {
+            for note in &printed.notes {
+                eprintln!("note: {note}");
             }
-        },
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
+            let stdout = std::io::stdout();
+            // Lined up for people; single spaces for programs.
+            let out = if stdout.is_terminal() {
+                lines::pad(&printed.out)
+            } else {
+                printed.out
+            };
+            match emit(&mut stdout.lock(), &out) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: writing the output: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(failure) => {
+            eprintln!("{}", failure.text());
+            ExitCode::from(failure.status())
         }
     }
 }

@@ -42,16 +42,18 @@ impl Run {
     }
 }
 
-const TIKKA: &str = include_str!("../samples/tikka.toml");
-const ELDM: &str = include_str!("../samples/eldm-140.toml");
+const TIKKA: &str = include_str!("../samples/tikka.facts");
+const ELDM: &str = include_str!("../samples/eldm-140.facts");
+const ZERO: &str = include_str!("../samples/zero-100yd.facts");
 
 /// A fresh directory with the sample rifle and load, plus `files`.
 fn dir(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("edge-{test}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join("tikka.toml"), TIKKA).unwrap();
-    std::fs::write(d.join("eldm-140.toml"), ELDM).unwrap();
+    std::fs::write(d.join("tikka.facts"), TIKKA).unwrap();
+    std::fs::write(d.join("eldm-140.facts"), ELDM).unwrap();
+    std::fs::write(d.join("zero-100yd.facts"), ZERO).unwrap();
     for (name, bytes) in files {
         std::fs::write(d.join(name), bytes).unwrap();
     }
@@ -71,33 +73,91 @@ fn run_in(d: &Path, args: &[&str]) -> Run {
     }
 }
 
-/// Runs `command` (one or more words) on the sample rifle and load with
-/// @std, then `rest`.
+/// Runs `command` (one or more words) on the sample rifle and load, zeroed
+/// at 100 yd, with @std, then `rest`.
 fn std_run(test: &str, command: &str, rest: &[&str]) -> Run {
     let d = dir(test, &[]);
     let mut args: Vec<&str> = command.split(' ').collect();
-    args.extend(["tikka.toml", "eldm-140.toml", "@std"]);
+    args.extend(["tikka.facts", "eldm-140.facts", "zero-100yd.facts", "@std"]);
     args.extend_from_slice(rest);
     run_in(&d, &args)
 }
 
-fn number_after(line: &str, label: &str) -> f64 {
-    let rest = line
-        .split(label)
-        .nth(1)
-        .unwrap_or_else(|| panic!("{label} in {line}"));
-    rest.split_whitespace().next().unwrap().parse().unwrap()
+/// The same, with no zero: only `rest` says where the bullet went.
+fn bare_run(test: &str, command: &str, rest: &[&str]) -> Run {
+    let d = dir(test, &[]);
+    let mut args: Vec<&str> = command.split(' ').collect();
+    args.extend(["tikka.facts", "eldm-140.facts", "@std"]);
+    args.extend_from_slice(rest);
+    run_in(&d, &args)
 }
 
-/// The value of the answer line starting with `label`.
+/// The same, zeroed at `at` instead.
+fn zeroed_run(test: &str, command: &str, at: &str, rest: &[&str]) -> Run {
+    let d = dir(test, &[]);
+    let height = format!("height at {at} = 0in");
+    let right = format!("right at {at} = 0in");
+    let mut args: Vec<&str> = command.split(' ').collect();
+    args.extend(["tikka.facts", "eldm-140.facts", "@std"]);
+    args.extend(["--fact", &height, "--fact", &right]);
+    args.extend_from_slice(rest);
+    run_in(&d, &args)
+}
+
+/// The fact lines of an output: subject (without any shot), value, σ and
+/// comment.
+fn facts(out: &str) -> Vec<(&str, &str, Option<&str>, &str)> {
+    out.lines()
+        .filter_map(|l| {
+            let (subject, rest) = l.split_once(" = ")?;
+            let subject = subject.trim();
+            let subject = subject.split_once(": ").map_or(subject, |(_, s)| s);
+            let (rest, comment) = rest.split_once(" # ").unwrap_or((rest, ""));
+            let (value, sigma) = match rest.split_once(" +- ") {
+                Some((v, s)) => (v.trim(), Some(s.trim())),
+                None => (rest.trim(), None),
+            };
+            Some((subject, value, sigma, comment))
+        })
+        .collect()
+}
+
+/// The leading number of a value such as `2.3moa`.
+fn number(value: &str) -> f64 {
+    let end = value
+        .find(|c: char| !(c.is_ascii_digit() || "+-.e".contains(c)))
+        .unwrap_or(value.len());
+    value[..end]
+        .parse()
+        .unwrap_or_else(|_| panic!("no number in {value:?}"))
+}
+
+/// The value of the fact whose subject is `label`, or whose comment holds it.
 fn answer(r: &Run, label: &str) -> f64 {
-    let line = r
-        .out
-        .lines()
-        .map(str::trim_start)
-        .find(|l| l.starts_with(label))
+    let (_, value, _, _) = facts(&r.out)
+        .into_iter()
+        .find(|(s, _, _, c)| *s == label || c.contains(label))
         .unwrap_or_else(|| panic!("no {label:?} in\n{}", r.out));
-    number_after(line, label)
+    number(value)
+}
+
+/// The σ of the fact whose subject is `label`.
+fn sigma(r: &Run, label: &str) -> String {
+    let (_, _, sigma, _) = facts(&r.out)
+        .into_iter()
+        .find(|(s, _, _, _)| *s == label)
+        .unwrap_or_else(|| panic!("no {label:?} in\n{}", r.out));
+    sigma
+        .unwrap_or_else(|| panic!("{label} is exact in\n{}", r.out))
+        .to_owned()
+}
+
+/// The distances of a table's rows, as written.
+fn distances(r: &Run) -> Vec<&str> {
+    facts(&r.out)
+        .into_iter()
+        .filter_map(|(s, _, _, _)| s.strip_prefix("time at "))
+        .collect()
 }
 
 // ---- values ----
@@ -108,7 +168,7 @@ fn values_that_are_not_finite_numbers_are_refused() {
         ("NaNfps", "does not start with a number"),
         ("inffps", "does not start with a number"),
         ("1e309fps", "is not a finite number"),
-        ("", "does not start with a number"),
+        ("", "write a fact as SUBJECT = VALUE"),
         ("fps", "does not start with a number"),
         ("2710,5fps", "unknown unit"),
         ("0x10fps", "unknown unit"),
@@ -116,7 +176,7 @@ fn values_that_are_not_finite_numbers_are_refused() {
         std_run(
             "finite",
             "check",
-            &["--set", &format!("load.velocity={value}")],
+            &["--fact", &format!("load.velocity := {value}")],
         )
         .fails_with(error);
     }
@@ -125,15 +185,14 @@ fn values_that_are_not_finite_numbers_are_refused() {
 #[test]
 fn uncertainties_must_be_positive_and_of_the_same_kind() {
     for (value, error) in [
-        ("2710fps+-0", "must be above zero"),
-        ("2710fps+--5", "must be above zero"),
+        ("2710fps+--5", "cannot be negative"),
         ("2710fps+-5yd", "yd is a length, but a speed is needed"),
         ("2710fps+-10+-5", "unknown unit"),
     ] {
         std_run(
             "sigma",
             "check",
-            &["--set", &format!("load.velocity={value}")],
+            &["--fact", &format!("load.velocity := {value}")],
         )
         .fails_with(error);
     }
@@ -152,13 +211,13 @@ fn number_forms_that_are_accepted() {
         std_run(
             "forms",
             "check",
-            &["--set", &format!("load.velocity={value}")],
+            &["--fact", &format!("load.velocity := {value}")],
         )
         .ok()
         .line("Free", "0");
     }
-    std_run("forms", "check", &["--set", "load.bc=.3"]).ok();
-    std_run("forms", "check", &["--set", "load.bc=0.3+-200%"]).ok();
+    std_run("forms", "check", &["--fact", "load.bc := .3"]).ok();
+    std_run("forms", "check", &["--fact", "load.bc := 0.3+-200%"]).ok();
 }
 
 #[test]
@@ -168,10 +227,10 @@ fn a_clock_direction_has_hours_from_0_to_12() {
             "clock",
             "check",
             &[
-                "--set",
-                "wind.speed=5mph",
-                "--set",
-                &format!("wind.from={hour} o'clock"),
+                "--fact",
+                "wind.speed := 5mph",
+                "--fact",
+                &format!("wind.from := {hour} o'clock"),
             ],
         )
         .fails_with("the hour must be from 0 to 12");
@@ -195,9 +254,12 @@ fn physically_impossible_values_are_refused() {
         "settings.max_time=0s",
         "shot.look_angle=400deg",
         "rifle.sight_height=10ft",
-        "rifle.zero=-100yd",
     ] {
-        let r = std_run("impossible", "solve", &["--set", set]);
+        let r = std_run(
+            "impossible",
+            "solve",
+            &["--fact", &set.replacen('=', " := ", 1)],
+        );
         assert!(!r.ok, "{set} was accepted:\n{}", r.out);
     }
 }
@@ -207,24 +269,29 @@ fn refusals_name_the_key_and_what_is_allowed() {
     for (set, says) in [
         (
             "load.velocity=20000fps",
-            "load.velocity = \"20000fps\" (--set) is out of range",
+            "load.velocity = \"20000fps\" (--fact) is out of range",
         ),
-        ("settings.step=1mm", "settings.step = \"1mm\" (--set)"),
+        ("settings.step=1mm", "settings.step = \"1mm\" (--fact)"),
         ("wind.from_right=300mph", "from -223.69 mph to 223.69 mph"),
         ("shot.look_angle=400deg", "from -90 deg to 90 deg"),
         ("rifle.sight_height=10ft", "from -3.2808 ft to 3.2808 ft"),
         ("weather.altitude=30km", "from -1 km to 11 km"),
         ("settings.max_time=1000000s", "at most 300 s"),
     ] {
-        let r = std_run("refusals", "check", &["--set", set]).fails_with(says);
+        let r = std_run(
+            "refusals",
+            "check",
+            &["--fact", &set.replacen('=', " := ", 1)],
+        )
+        .fails_with(says);
         assert!(!r.err.contains("invalid input"), "{}", r.err);
     }
-    std_run("refusals", "solve", &["--observe", "elevation 1mil at 0yd"])
-        .fails_with("elevation at 0 yd (--observe): an angle is not defined at the muzzle");
+    std_run("refusals", "solve", &["--fact", "elevation at 0yd = 1mil"])
+        .fails_with("elevation at 0 yd (--fact): an angle is not defined at the muzzle");
     let mut many = Vec::new();
     for i in 1..=25 {
-        many.push("--observe".to_string());
-        many.push(format!("velocity 2600fps at {}yd", i * 10));
+        many.push("--fact".to_string());
+        many.push(format!("velocity at {}yd = 2600fps", i * 10));
     }
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     std_run("refusals", "solve", &many).fails_with("27 observations, more than the limit of 24");
@@ -239,50 +306,40 @@ fn refusals_name_the_key_and_what_is_allowed() {
 fn a_table_past_reach_keeps_the_rows_reached() {
     let range = ["--range", "0..8000yd", "--step", "2000yd"];
     let r = std_run("table-reach", "table", &range).ok();
-    let note = "8000 yd and beyond: not reached in 30 s of flight (settings.max_time)";
-    r.line("4000", "±").line("6000", "±").line(note, "");
-    assert!(r.out.matches("8000").count() == 1, "{}", r.out);
-    // CSV has the same rows and stops after the same one, with the note kept
-    // out of it.
-    let r = std_run("table-reach", "table", &[&range[..], &["--csv"]].concat()).ok();
-    let distances: Vec<&str> = r
-        .out
-        .lines()
-        .map(|l| l.split(',').next().unwrap())
-        .collect();
-    assert_eq!(
-        distances,
-        ["distance_yd", "0.000", "2000.000", "4000.000", "6000.000"]
+    assert_eq!(distances(&r), ["0yd", "2000yd", "4000yd", "6000yd"]);
+    assert!(
+        r.err.contains(
+            "note: 8000yd and beyond: not reached in 30 s of flight (settings.max_time)\n"
+        ),
+        "{}",
+        r.err
     );
-    let last = r.out.lines().last().unwrap();
-    assert!(last.contains("536"), "{last}");
-    assert_eq!(r.err, format!("note: {note}\n"));
 }
 
 #[test]
-fn a_csv_table_warns_like_the_text_table() {
-    let csv = |extra: &[&str]| {
-        let r = std_run("csv-warn", "table", &[extra, &["--csv"]].concat()).ok();
-        assert!(r.out.starts_with("distance_yd,"), "{}", r.out);
-        assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
-        r.err
-    };
-    // The warning is the one the text table prints, kept out of the CSV.
-    let weak = ["--set", "rifle.zero=5000yd"];
-    let warning = "Weakly determined";
-    std_run("csv-warn", "table", &weak).ok().line(warning, "");
-    let err = csv(&weak);
-    assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
-    // Nothing to say about a sound fit.
-    assert_eq!(csv(&[]), "");
+fn a_table_is_fact_lines_or_fails() {
+    let r = std_run("lines-free", "table", &[]).ok();
+    assert!(
+        r.out
+            .lines()
+            .all(|l| l.starts_with('#') || l.contains(" = ")),
+        "{}",
+        r.out
+    );
+    // Notes go to stderr, each marked.
+    assert!(r.err.lines().all(|l| l.starts_with("note: ")), "{}", r.err);
+    // A table that depends on something free prints nothing.
+    let free = ["--drop", "load.velocity"];
+    let r = std_run("lines-free", "table", &free).fails_with("error: free\n");
+    assert!(r.out.is_empty());
 }
 
 #[test]
 fn a_range_of_one_point_has_one_row() {
-    let r = std_run("one-row", "table", &["--range", "0..0yd", "--csv"]).ok();
-    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
-    let r = std_run("one-row", "table", &["--range", "500yd..500yd", "--csv"]).ok();
-    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
+    let r = std_run("one-row", "table", &["--range", "0..0yd"]).ok();
+    assert_eq!(distances(&r), ["0yd"], "{}", r.out);
+    let r = std_run("one-row", "table", &["--range", "500yd..500yd"]).ok();
+    assert_eq!(distances(&r), ["500yd"], "{}", r.out);
 }
 
 #[test]
@@ -305,11 +362,21 @@ fn malformed_ranges_are_refused() {
 fn names_and_words_ignore_case() {
     std_run("case", "check", &[]).ok();
     let d = dir("case", &[]);
-    run_in(&d, &["check", "tikka.toml", "eldm-140.toml", "@STD"]).ok();
+    run_in(
+        &d,
+        &[
+            "check",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
+            "@STD",
+        ],
+    )
+    .ok();
     std_run("case", "solve", &["--ask", "DISTANCE YD AT FAR ZERO"])
         .ok()
-        .line("distance at the far zero", "yd");
-    std_run("case", "solve", &["--observe", "VELOCITY 2600FPS AT 100YD"]).ok();
+        .line("distance at far zero = ", "yd");
+    std_run("case", "solve", &["--fact", "VELOCITY at 100YD = 2600FPS"]).ok();
     std_run("case", "solve", &["--ask", "distance mil at far zero"])
         .fails_with("mil is an angle, but a length is needed");
 }
@@ -320,15 +387,10 @@ fn a_range_may_mix_units() {
     let r = std_run(
         "mixed",
         "table",
-        &["--range", "100m..300yd", "--step", "50yd", "--csv"],
+        &["--range", "100m..300yd", "--step", "50yd"],
     )
     .ok();
-    let first: Vec<f64> = r
-        .out
-        .lines()
-        .skip(1)
-        .map(|l| l.split(',').next().unwrap().parse().unwrap())
-        .collect();
+    let first: Vec<f64> = distances(&r).iter().map(|d| number(d)).collect();
     assert_eq!(first.len(), 4, "{}", r.out);
     assert!((first[0] - 109.361).abs() < 0.01, "{first:?}");
 }
@@ -351,7 +413,13 @@ fn output_cut_short_exits_quietly() {
     // write fails as it would after `| head -3` has read its lines.
     let d = dir("broken-pipe", &[]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_backsight"))
-        .args(["table", "tikka.toml", "eldm-140.toml", "@std"])
+        .args([
+            "table",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
+            "@std",
+        ])
         .current_dir(&d)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -377,134 +445,34 @@ fn dope_needs_a_distance_past_the_muzzle() {
 
 #[test]
 fn dope_at_each_distance_given() {
-    // Each --at gets its own block, in the order given, none dropped.
-    let r = std_run("dope-each", "dope", &["--at", "300yd", "--at", "600yd"]).ok();
-    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
-    assert_eq!(headings, ["300 yd", "600 yd"], "{}", r.out);
-    let ups: Vec<f64> = r
-        .out
-        .lines()
-        .filter(|l| l.trim_start().starts_with("up"))
-        .map(|l| number_after(l, "up"))
-        .collect();
-    assert_eq!(ups.len(), 2, "{}", r.out);
-    assert!(ups[0] < ups[1], "{ups:?}");
-    // The same as asking for each alone.
-    let one = std_run("dope-each", "dope", &["--at", "600yd"]).ok();
-    assert_eq!(answer(&one, "up"), ups[1]);
-    let r = std_run("dope-each", "dope", &["--at", "600yd", "--at", "300yd"]).ok();
-    let headings: Vec<&str> = r.out.lines().filter(|l| l.ends_with(" yd")).collect();
-    assert_eq!(headings, ["600 yd", "300 yd"], "{}", r.out);
-}
-
-#[test]
-fn dope_columns_line_up_across_blocks() {
-    // Last digits, units, uncertainties and notes each share a column,
-    // across every block, whatever the unit or the number of digits.
-    let r = std_run("dope-align", "dope", &["--at", "500yd", "--at", "1000yd"]).ok();
-    let rows: Vec<&str> = r.out.lines().filter(|l| l.contains('±')).collect();
-    assert!(rows.len() >= 12, "{}", r.out);
-    let column = |l: &str, c: char| l.char_indices().position(|(_, x)| x == c);
-    let same = |f: &dyn Fn(&str) -> Option<usize>| {
-        let at: Vec<usize> = rows.iter().filter_map(|l| f(l)).collect();
-        assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
+    // Each --at gets its own lines, in the order given, none dropped.
+    let elevations = |r: &Run| -> Vec<String> {
+        facts(&r.out)
+            .into_iter()
+            .filter(|(s, _, _, _)| s.starts_with("elevation at"))
+            .map(|(s, _, _, _)| s.to_owned())
+            .collect()
     };
-    same(&|l| column(l, '±'));
-    same(&|l| l.find(" mil").map(|i| l[..i].chars().count()));
-    // Each value's last digit is in one column.
-    same(&|l| {
-        let label = l.split_whitespace().next()?;
-        let start = l.find(label)? + label.len();
-        let value = l[start..].trim_start();
-        let begin = l.len() - l[start..].trim_start().len();
-        let number = value.split_whitespace().next()?;
-        Some(begin + number.len())
-    });
-}
-
-/// The character column of `c` in each line, asserting they are all the same.
-fn same_column(lines: &[&str], at: impl Fn(&str) -> Option<usize>, out: &str) {
-    let cols: Vec<usize> = lines.iter().filter_map(|l| at(l)).collect();
-    assert_eq!(cols.len(), lines.len(), "{out}");
-    assert!(cols.windows(2).all(|w| w[0] == w[1]), "{cols:?}\n{out}");
-}
-
-fn char_column(l: &str, i: Option<usize>) -> Option<usize> {
-    i.map(|i| l[..i].chars().count())
-}
-
-#[test]
-fn estimate_columns_line_up_whatever_the_unit() {
-    // Units of different lengths (fps, lb/in², mil) leave ± in one column.
-    let r = std_run(
-        "estimate-align",
-        "fit bc",
-        &["--observe", "elevation 3.9mil at 600yd"],
-    )
-    .ok();
-    let rows: Vec<&str> = r
-        .out
-        .lines()
-        .filter(|l| {
-            l.contains('±')
-                && !l.trim_start().starts_with('±')
-                && !l.trim_start().starts_with("fitted")
-        })
-        .collect();
-    assert!(
-        rows.len() >= 3 && rows.iter().any(|l| l.contains("lb/in²")),
+    let r = std_run("dope-each", "dope", &["--at", "300yd", "--at", "600yd"]).ok();
+    assert_eq!(
+        elevations(&r),
+        ["elevation at 300yd", "elevation at 600yd"],
         "{}",
         r.out
     );
-    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
-}
-
-#[test]
-fn a_mach_answer_keeps_its_uncertainty_in_line() {
-    // A Mach number has no unit, but its ± still sits in the ± column.
-    let r = std_run(
-        "mach-align",
-        "solve",
-        &["--ask", "mach at 600yd", "--ask", "time s at 100yd"],
-    )
-    .ok();
-    let rows: Vec<&str> = r
-        .out
-        .lines()
-        .filter(|l| l.starts_with("    mach at") || l.starts_with("    time at"))
-        .collect();
-    assert_eq!(rows.len(), 2, "{}", r.out);
-    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
-}
-
-#[test]
-fn range_table_values_line_up_when_the_uncertainty_grows() {
-    // ±8.4 then ±12.6: the values and the ± still keep their columns.
-    let r = std_run(
-        "table-align",
-        "table",
-        &[
-            "--range",
-            "1000yd..1800yd",
-            "--step",
-            "200yd",
-            "--show",
-            "height in",
-            "--show",
-            "windage mil",
-        ],
-    )
-    .ok();
-    let rows: Vec<&str> = r
-        .out
-        .lines()
-        .filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-        .collect();
-    assert_eq!(rows.len(), 5, "{}", r.out);
-    let has = |s: &str| rows.iter().any(|l| l.contains(s));
-    assert!(has("±8.") && has("±12."), "{}", r.out);
-    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
-    same_column(&rows, |l| char_column(l, l.rfind('±')), &r.out);
+    let near = answer(&r, "elevation at 300yd");
+    let far = answer(&r, "elevation at 600yd");
+    assert!(near < far, "{}", r.out);
+    // The same as asking for each alone.
+    let one = std_run("dope-each", "dope", &["--at", "600yd"]).ok();
+    assert_eq!(answer(&one, "elevation at 600yd"), far);
+    let r = std_run("dope-each", "dope", &["--at", "600yd", "--at", "300yd"]).ok();
+    assert_eq!(
+        elevations(&r),
+        ["elevation at 600yd", "elevation at 300yd"],
+        "{}",
+        r.out
+    );
 }
 
 #[test]
@@ -517,88 +485,69 @@ fn dope_with_and_without_a_space_agree() {
 #[test]
 fn dope_far_out_still_answers() {
     let r = std_run("dope-far", "dope", &["--at", "3000yd"]).ok();
-    let v = answer(&r, "velocity");
+    let v = answer(&r, "velocity at 3000yd");
     assert!((600.0..900.0).contains(&v), "{}", r.out);
 }
 
 #[test]
-fn dope_beyond_reach_has_no_figure_in_the_other_unit() {
+fn dope_beyond_reach_is_none() {
     let r = std_run("dope-beyond", "dope", &["--at", "1e6yd"]).ok();
-    assert!(r.out.lines().any(|l| l == "1000000 yd"), "{}", r.out);
-    for way in ["up", "right"] {
-        let line = r
-            .out
-            .lines()
-            .find(|l| l.trim_start().starts_with(way))
-            .unwrap();
-        assert!(
-            line.contains(" none ") && line.contains("not reached"),
-            "{line}"
-        );
-        // Imperial dials moa, with mil beside it.
-        assert!(!line.contains("mil"), "{line}");
+    for way in ["elevation", "windage"] {
+        r.line(&format!("{way} at 1000000yd = none"), "not reached");
     }
-    // Within reach, the figure in the other unit is still there.
-    std_run("dope-within", "dope", &["--at", "650yd"])
-        .ok()
-        .line("up", "mil");
 }
 
 #[test]
 fn moving_the_zero_far_lobs_the_bullet() {
     let r = std_run("move-far", "zero", &["--move", "5000yd"]).ok();
-    r.line("Moved to 5000 yd", "dial up")
-        .line("far zero", "5000 yd");
+    assert!(answer(&r, "dial this") > 600.0, "{}", r.out);
+    r.line("moved: distance at far zero = ", "5000yd");
     std_run("move-0", "zero", &["--move", "0yd"]).fails_with("not defined at the muzzle");
 }
 
 #[test]
 fn moving_the_zero_to_where_it_is_dials_nothing() {
     let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
-    let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
-    assert!(line.contains(" 0.0 moa"), "{line}");
+    assert_eq!(answer(&r, "dial this"), 0.0, "{}", r.out);
 }
 
 #[test]
 fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
-    // Each command frees this key itself, so the user's --set of it is a
-    // value to free, as it would be from a file.
+    // mpbr and zero --move aim a second shot of their own, so a given
+    // elevation stays a fact about the first and nothing is freed.
     let r = std_run(
         "freed-mpbr",
         "mpbr",
-        &["--set", "rifle.elevation=1mil", "--vital", "8in"],
+        &["--fact", "rifle.elevation := 1mil", "--vital", "8in"],
     )
     .ok();
-    r.line("freed", "rifle.elevation = \"1mil\" (--set)")
-        .line("MPBR", "yd");
+    assert!(!r.err.contains("freed"), "{}", r.err);
+    assert!(answer(&r, "the MPBR") > 200.0, "{}", r.out);
     let r = std_run(
         "freed-zero",
         "zero",
-        &["--set", "rifle.elevation=1.2mil", "--move", "200yd"],
+        &["--fact", "rifle.elevation := 1.2mil", "--move", "200yd"],
     )
     .ok();
-    r.line("Moved to 200 yd", "dial");
+    answer(&r, "dial this to move the zero to 200yd");
     let fit = [
-        "--set",
-        "load.velocity=2700fps",
-        "--observe",
-        "velocity 2600fps at 100yd",
+        "--fact",
+        "load.velocity := 2700fps",
+        "--fact",
+        "velocity at 100yd = 2600fps",
     ];
     let r = std_run("freed-fit", "fit velocity", &fit).ok();
-    r.line("fitted", "muzzle velocity")
-        .line("given", "\"2700fps\" (--set)");
-    // --explain still prints a solve command that solve accepts.
+    r.line("# fitted load.velocity", "given \"2700fps\" (--fact)");
+    // --explain prints a solve command that solve accepts, which drops the
+    // velocity after the user's facts.
     let mut explain = fit.to_vec();
     explain.push("--explain");
     let r = std_run("freed-fit", "fit velocity", &explain).ok();
-    assert!(!r.out.contains("--set"), "{}", r.out);
-    // A --free the user typed still clashes with their --set.
-    std_run(
-        "freed-own",
-        "fit velocity",
-        &[&fit[..], &["--free", "load.velocity"]].concat(),
-    )
-    .fails_with("both --set and --free");
+    assert!(
+        r.out.trim_end().ends_with("--fact \"drop load.velocity\""),
+        "{}",
+        r.out
+    );
 }
 
 #[test]
@@ -613,17 +562,20 @@ fn the_vital_zone_must_be_a_positive_height() {
 fn a_tiny_vital_zone_is_a_narrow_band_around_the_top() {
     let r = std_run("vital-tiny", "mpbr", &["--vital", "0.01in"]).ok();
     let near = answer(&r, "near limit");
-    let top = answer(&r, "highest point");
-    let far = answer(&r, "MPBR");
+    let top = answer(&r, "distance at highest");
+    let far = answer(&r, "the MPBR");
     assert!(near < top && top < far && far - near < 20.0, "{}", r.out);
 }
 
 #[test]
 fn a_vital_zone_twice_the_sight_height_starts_at_the_muzzle() {
     for vital in ["3.8in", "100ft", "1km"] {
-        std_run("vital-big", "mpbr", &["--vital", vital])
-            .ok()
-            .line("near limit", "muzzle");
+        let r = std_run("vital-big", "mpbr", &["--vital", vital]).ok();
+        assert!(
+            r.err.contains("note: the near limit is the muzzle"),
+            "{}",
+            r.err
+        );
     }
 }
 
@@ -635,9 +587,9 @@ fn mpbr_in_metric() {
         &["--units", "metric", "--vital", "20cm"],
     )
     .ok()
-    .line("highest point", "10 cm above")
-    .line("at 100 m", " cm ")
-    .line("MPBR", " m ");
+    .line("mpbr: distance at highest = ", "m +- ")
+    .line("mpbr: height at 100m = ", "cm +- ")
+    .line("mpbr: distance at falling to -10cm = ", "m +- ");
 }
 
 // ---- questions ----
@@ -674,10 +626,9 @@ fn questions_about_places_never_reached_answer_none() {
     ] {
         let r = std_run("never", "solve", &["--ask", ask]).ok();
         let line = r.out.lines().last().unwrap();
-        let (_, why) = line.split_once(" none ").expect(line);
-        assert_eq!(
-            why.trim(),
-            "not reached in 30 s of flight (settings.max_time)"
+        assert!(
+            line.ends_with(" = none # not reached in 30 s of flight (settings.max_time)"),
+            "{line}"
         );
     }
 }
@@ -701,11 +652,11 @@ fn questions_at_extreme_places_are_answered() {
         ],
     )
     .ok();
-    assert!(answer(&r, "distance at falling to -1 km") > 4000.0);
+    assert!(answer(&r, "distance at falling to -1km") > 4000.0);
     assert!(answer(&r, "distance at mach 2.4") < 50.0);
-    assert_eq!(answer(&r, "velocity at 0 s"), 2710.0);
-    assert_eq!(answer(&r, "distance at 600 yd"), 600.0);
-    assert!(answer(&r, "distance at the apex") < 100.0);
+    assert_eq!(answer(&r, "velocity at 0s"), 2710.0);
+    assert_eq!(answer(&r, "distance at 600yd"), 600.0);
+    assert!(answer(&r, "distance at apex") < 100.0);
 }
 
 #[test]
@@ -715,19 +666,20 @@ fn energy_needs_a_mass() {
         &d,
         &[
             "solve",
-            "tikka.toml",
+            "tikka.facts",
             "@std",
-            "--set",
-            "load.drag=G7",
-            "--set",
-            "load.bc=0.3",
-            "--set",
-            "load.velocity=2700fps",
+            "--fact",
+            "load.drag := G7",
+            "--fact",
+            "load.bc := 0.3",
+            "--fact",
+            "load.velocity := 2700fps",
             "--ask",
             "energy at 100yd",
         ],
     )
-    .fails_with("needs load.mass");
+    .fails_with("free: \"energy at 100yd\" (--ask): depends on mass\n")
+    .fails_with("hint: mass: give load.mass");
 }
 
 // ---- observations and fitting ----
@@ -741,64 +693,64 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
     std_run(
         "unmet-mach",
         "fit bc",
-        &["--observe", "distance 900yd at mach 5"],
+        &["--fact", "distance at mach 5 = 900yd"],
     )
     .fails_with(first)
-    .fails_with("error: no solution found\nunmet: ")
-    .fails_with("\nunmet: \"distance 900yd at mach 5\" (--observe): mach: from 2.43 down to 0.4")
+    .fails_with("error: unmet\nunmet: ")
+    .fails_with("\nunmet: \"distance at mach 5 = 900yd\" (--fact): mach: from 2.43 down to 0.4")
     .fails_with(limit)
     .fails_with(hint);
     // Nothing here needs a zero.
-    std_run(
+    bare_run(
         "unmet-rise",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
-            "--observe",
-            "distance 600yd at rising to 20ft",
+            "--fact",
+            "right at 100yd = 0in",
+            "--fact",
+            "distance at rising to 20ft = 600yd",
         ],
     )
-    .fails_with("\nunmet: \"distance 600yd at rising to 20ft\" (--observe): height: highest ");
+    .fails_with("\nunmet: \"distance at rising to 20ft = 600yd\" (--fact): height: highest ");
     // As the hint says, another start can find it: about 0.9 degrees.
-    std_run(
+    bare_run(
         "unmet-rise",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
-            "--observe",
-            "distance 600yd at rising to 20ft",
-            "--set",
-            "rifle.elevation=1deg+-5deg",
+            "--fact",
+            "right at 100yd = 0in",
+            "--fact",
+            "distance at rising to 20ft = 600yd",
+            "--fact",
+            "rifle.elevation := 1deg+-5deg",
         ],
     )
     .ok()
-    .line("elevation", "55.7 moa");
-    // Every one is listed, and the two halves of a zero only once.
-    let r = std_run(
+    .line("rifle.elevation = ", "55.7moa");
+    // Every one is listed: both halves of the zero, and the rest.
+    let r = zeroed_run(
         "unmet-all",
         "solve",
+        "10000yd",
         &[
-            "--set",
-            "rifle.zero=10000yd",
-            "--observe",
-            "height -5yd at 40s",
-            "--observe",
-            "time 1s at energy=9000ft-lb",
-            "--observe",
-            "velocity 2000fps at 300yd",
+            "--fact",
+            "height at 40s = -5yd",
+            "--fact",
+            "time at energy=9000ft-lb = 1s",
+            "--fact",
+            "velocity at 300yd = 2000fps",
         ],
     )
-    .fails_with("\nunmet: rifle.zero = \"10000yd\" (--set): distance: farthest 60")
-    .fails_with("\nunmet: \"height -5yd at 40s\" (--observe): time: followed for 30 s")
+    .fails_with("\nunmet: \"height at 10000yd = 0in\" (--fact): distance: farthest 60")
+    .fails_with("\nunmet: \"right at 10000yd = 0in\" (--fact): distance: farthest 60")
+    .fails_with("\nunmet: \"height at 40s = -5yd\" (--fact): time: followed for 30 s")
     .fails_with(
-        "\nunmet: \"time 1s at energy=9000ft-lb\" (--observe): energy: from 2283 ft-lb down",
+        "\nunmet: \"time at energy=9000ft-lb = 1s\" (--fact): energy: from 2283 ft-lb down",
     );
-    assert_eq!(r.err.matches("rifle.zero").count(), 1, "{}", r.err);
+    assert_eq!(r.err.matches("at 10000yd").count(), 2, "{}", r.err);
     assert!(!r.err.contains("300yd"), "{}", r.err);
     // check says the same.
-    std_run("unmet-check", "check", &["--set", "rifle.zero=10000yd"])
+    zeroed_run("unmet-check", "check", "10000yd", &[])
         .fails_with(first)
         .fails_with("distance: farthest 60");
 }
@@ -813,17 +765,18 @@ fn a_distance_not_reached_gives_the_farthest_point_not_the_last() {
             &d,
             &[
                 "zero",
-                "tikka.toml",
-                "eldm-140.toml",
+                "tikka.facts",
+                "eldm-140.facts",
+                "zero-100yd.facts",
                 "@level",
                 "@icao",
-                "--set",
-                "wind.from_right=0mph",
-                "--set",
-                "wind.head=20mph",
-                "--set",
-                "rifle.zero=10000yd",
-                "--set",
+                "--fact",
+                "wind.from_right := 0mph",
+                "--fact",
+                "wind.head := 20mph",
+                "--fact",
+                "height at 10000yd = 0in",
+                "--fact",
                 time,
             ],
         )
@@ -831,7 +784,7 @@ fn a_distance_not_reached_gives_the_farthest_point_not_the_last() {
         let rest = r.err.split("farthest ").nth(1).unwrap();
         rest.split(' ').next().unwrap().parse().unwrap()
     };
-    assert!(farthest("settings.max_time=100s") >= farthest("settings.max_time=60s"));
+    assert!(farthest("settings.max_time := 100s") >= farthest("settings.max_time := 60s"));
 }
 
 #[test]
@@ -839,34 +792,39 @@ fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
     std_run(
         "dead-end",
         "fit bc",
-        &["--observe", "elevation -5mil at 600yd"],
+        &["--fact", "elevation at 600yd = -5mil"],
     )
-    .fails_with("error: no solution found\n")
+    .fails_with("error: unmet\n")
     .fails_with("\nstopped: no small change fits any better\n")
-    .fails_with("\nunmet: rifle.zero = \"100yd\" (tikka.toml:4): height: ")
-    .fails_with("\nunmet: \"elevation -5mil at 600yd\" (--observe): elevation: ")
-    .fails_with("\nunmet: muzzle velocity \"2710fps+-15\" (eldm-140.toml:6): muzzle velocity: ");
+    .fails_with("\nunmet: \"height at 100yd = 0in\" (zero-100yd.facts:3): height: ")
+    .fails_with("\nunmet: \"elevation at 600yd = -5mil\" (--fact): elevation: ")
+    .fails_with("\nunmet: muzzle velocity \"2710fps +- 15\" (eldm-140.facts:5): muzzle velocity: ");
 }
 
 #[test]
 fn a_bullet_that_starts_slow_never_slows_through_mach_1() {
     // events says a slow bullet starts below mach 1.2 and 1.0.
-    std_run("never-slow", "events", &["--set", "load.velocity=1100fps"])
-        .ok()
-        .line("transonic (mach 1.2)", "starts below it")
-        .line("subsonic (mach 1.0)", "starts below it");
+    std_run(
+        "never-slow",
+        "events",
+        &["--fact", "load.velocity := 1100fps"],
+    )
+    .ok()
+    .line("distance at mach 1.2 = none", "starts below it")
+    .line("distance at mach 1 = none", "starts below it");
 }
 
 #[test]
 fn malformed_observations_are_refused() {
-    std_run("bad-obs", "solve", &["--observe", "elevation 1mil at 0yd"]).fails_with("muzzle");
-    std_run("bad-obs", "fit bc", &[]).fails_with("needs observations");
+    std_run("bad-obs", "solve", &["--fact", "elevation at 0yd = 1mil"]).fails_with("muzzle");
+    // The zero alone cannot fix a BC as well as the aim.
+    std_run("bad-obs", "fit bc", &[]).fails_with("free: the fitted BC: depends on BC");
     std_run(
         "bad-obs",
         "fit bc",
-        &["--observe", "elevation -5mil at 600yd"],
+        &["--fact", "elevation at 600yd = -5mil"],
     )
-    .fails_with("no solution found");
+    .fails_with("error: unmet");
 }
 
 #[test]
@@ -874,7 +832,7 @@ fn a_far_off_observation_fits_but_is_far_from_the_value_given() {
     let r = std_run(
         "far-off",
         "fit bc",
-        &["--observe", "elevation 50mil at 600yd"],
+        &["--fact", "elevation at 600yd = 50mil"],
     )
     .ok();
     let line = r.out.lines().find(|l| l.contains("σ apart")).unwrap();
@@ -892,14 +850,14 @@ fn conflicting_observations_are_all_listed() {
         "conflict",
         "fit bc",
         &[
-            "--observe",
-            "elevation 3.9mil+-0.05 at 600yd",
-            "--observe",
-            "elevation 5mil+-0.05 at 600yd",
+            "--fact",
+            "elevation at 600yd = 3.9mil+-0.05",
+            "--fact",
+            "elevation at 600yd = 5mil+-0.05",
         ],
     )
-    .fails_with("\nunmet: \"elevation 3.9mil+-0.05 at 600yd\" (--observe): elevation: ")
-    .fails_with("\nunmet: \"elevation 5mil+-0.05 at 600yd\" (--observe): elevation: ");
+    .fails_with("\nunmet: \"elevation at 600yd = 3.9mil+-0.05\" (--fact): elevation: ")
+    .fails_with("\nunmet: \"elevation at 600yd = 5mil+-0.05\" (--fact): elevation: ");
     // Halfway between the two, 0.55 mil from each: 11σ.
     assert_eq!(r.err.matches("(11.0σ off)").count(), 2, "{}", r.err);
 }
@@ -910,25 +868,25 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
     // usual flat start they do not fit, and that must not be put down to the
     // facts alone; from a steep one they do.
     let facts = [
-        "--drop",
-        "rifle.zero.height",
-        "--set",
-        "load.velocity=2710fps",
-        "--set",
-        "settings.max_time=120s",
-        "--observe",
-        "height 0yd+-5yd at 600yd",
-        "--observe",
-        "time 57.0s+-1s at 600yd",
+        "--fact",
+        "right at 100yd = 0in",
+        "--fact",
+        "load.velocity := 2710fps",
+        "--fact",
+        "settings.max_time := 120s",
+        "--fact",
+        "height at 600yd = 0yd+-5yd",
+        "--fact",
+        "time at 600yd = 57.0s+-1s",
     ];
-    std_run("lobbed", "solve", &facts)
-        .fails_with("\nunmet: \"time 57.0s+-1s at 600yd\" (--observe): time: ")
+    bare_run("lobbed", "solve", &facts)
+        .fails_with("\nunmet: \"time at 600yd = 57.0s+-1s\" (--fact): time: ")
         .fails_with(", not 57.000 s (")
         .fails_with("hint: try another starting value");
-    let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
-    std_run("lobbed", "solve", &steep)
+    let steep = [&facts[..], &["--fact", "rifle.elevation := 87.2deg+-1deg"]].concat();
+    bare_run("lobbed", "solve", &steep)
         .ok()
-        .line("Overdetermined", "all fit within");
+        .line("# 8 facts, 6 unknowns", "");
 }
 
 #[test]
@@ -936,9 +894,9 @@ fn an_observation_too_loose_to_matter_leaves_the_unknown_free() {
     std_run(
         "loose",
         "fit bc",
-        &["--observe", "elevation 3.9mil+-1000mil at 600yd"],
+        &["--fact", "elevation at 600yd = 3.9mil+-1000mil"],
     )
-    .fails_with("1 free");
+    .fails_with("free: the fitted BC: depends on BC");
 }
 
 #[test]
@@ -946,10 +904,10 @@ fn a_tight_observation_gives_a_tight_fit() {
     let r = std_run(
         "tight",
         "fit velocity",
-        &["--observe", "velocity 2600fps+-0.1fps at 100yd"],
+        &["--fact", "velocity at 0yd = 2600fps+-0.1fps"],
     )
     .ok();
-    r.line("fitted", "±0.1");
+    assert_eq!(sigma(&r, "load.velocity"), "0.1");
 }
 
 #[test]
@@ -958,21 +916,21 @@ fn observations_at_events() {
         "at-events",
         "solve",
         &[
-            "--free",
+            "--drop",
             "load.velocity",
-            "--observe",
-            "time 0.05s at near zero",
+            "--fact",
+            "time at near zero = 0.05s",
         ],
     )
     .ok();
-    std_run(
+    bare_run(
         "at-events",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
-            "--observe",
-            "distance 150yd at highest",
+            "--fact",
+            "right at 100yd = 0in",
+            "--fact",
+            "distance at highest = 150yd",
         ],
     )
     .ok();
@@ -982,83 +940,82 @@ fn observations_at_events() {
 
 #[test]
 fn an_empty_file_is_fine_to_check() {
-    let d = dir("empty", &[("empty.toml", b"")]);
-    run_in(&d, &["check", "empty.toml", "@std"])
+    let d = dir("empty", &[("empty.facts", b"")]);
+    run_in(&d, &["check", "empty.facts", "@std"])
         .ok()
-        .line("Free", "5: every command but check needs 0")
+        .line("Free", "6: an answer that depends on it fails")
         .line("muzzle velocity", "give load.velocity")
         .line("sight height", "give rifle.sight_height");
 }
 
 #[test]
 fn a_byte_order_mark_and_windows_line_ends_are_read() {
-    let d = dir(
-        "bom",
-        &[("bom.toml", b"\xef\xbb\xbf[load]\r\ndrag = \"G7\"\r\n")],
-    );
-    let r = run_in(&d, &["check", "bom.toml"]).ok();
+    let d = dir("bom", &[("bom.facts", b"\xef\xbb\xbfload.drag = G7\r\n")]);
+    let r = run_in(&d, &["check", "bom.facts"]).ok();
     assert!(!r.out.contains("load.drag: say G1 or G7"), "{}", r.out);
 }
 
 #[test]
 fn unreadable_files_are_named() {
-    let d = dir(
-        "unreadable",
-        &[("bad.toml", b"[load]\ndrag = \"G7\xff\"\n")],
-    );
-    run_in(&d, &["check", "bad.toml"]).fails_with("bad.toml: stream did not contain valid UTF-8");
+    let d = dir("unreadable", &[("bad.facts", b"load.drag = G7\xff\n")]);
+    run_in(&d, &["check", "bad.facts"]).fails_with("bad.facts: stream did not contain valid UTF-8");
     run_in(&d, &["check", "."]).fails_with("Is a directory");
-    run_in(&d, &["check", "missing.toml"]).fails_with("missing.toml");
+    run_in(&d, &["check", "missing.facts"]).fails_with("missing.facts");
     run_in(&d, &["check", "./@x"]).fails_with("./@x");
 }
 
 #[test]
-fn the_same_value_twice_is_refused_with_both_places() {
+fn the_same_file_twice_counts_each_fact_twice() {
     let d = dir("twice", &[]);
-    run_in(&d, &["check", "tikka.toml", "tikka.toml"])
-        .fails_with("rifle.sight_height is given twice")
-        .fails_with("tikka.toml:3");
+    let r = run_in(&d, &["check", "tikka.facts", "tikka.facts"]).ok();
+    assert_eq!(
+        r.out
+            .matches("sight height \"1.9in\" (tikka.facts:2")
+            .count(),
+        2,
+        "{}",
+        r.out
+    );
+    // A model given twice is refused, with both places.
+    run_in(&d, &["check", "eldm-140.facts", "eldm-140.facts"])
+        .fails_with("load.drag is given twice")
+        .fails_with("eldm-140.facts:2");
 }
 
 #[test]
-fn toml_mistakes_are_refused() {
+fn fact_line_mistakes_are_refused() {
     for (text, error) in [
         (
-            "[load]\ndrag = \"G7\"\n[load]\nbc = \"0.3\"\n",
-            "duplicate key",
+            "load.drag = G7\nload.drag = G1\n",
+            "load.drag is given twice",
         ),
+        ("load.drag = G2\n", "must be G1 or G7"),
+        ("load.bc = nan\n", "does not start with a number"),
         (
-            "[load]\ndrag = \"G7\"\nbc = \"0.3\"\nbc = \"0.4\"\n",
-            "duplicate key",
+            "[load]\n",
+            "x.facts:1: \"[load]\": write a fact as SUBJECT = VALUE",
         ),
-        ("[load]\ndrag = [\"G7\"]\n", "load.drag should be a string"),
-        ("[load]\ndrag = \"G2\"\n", "must be G1 or G7"),
-        ("[load]\nbc = nan\n", "does not start with a number"),
-        ("[load]\nbc = \"nan\"\n", "does not start with a number"),
-        ("[[observe]]\nelevation = \"3mil\"\n", "missing field `at`"),
+        ("elevation = 3mil\n", "unknown key elevation"),
         (
-            "[[observe]]\nat = 600\nelevation = \"3mil\"\n",
+            "elevation at 600 = 3mil\n",
             "is not a point on the trajectory",
         ),
-        (
-            "[observe]\nat = \"600yd\"\nelevation = \"3mil\"\n",
-            "expected a sequence",
-        ),
+        ("elevation at 600yd = 3\n", "no unit"),
     ] {
-        let d = dir("toml", &[("x.toml", text.as_bytes())]);
-        run_in(&d, &["check", "x.toml"]).fails_with(error);
+        let d = dir("facts-bad", &[("x.facts", text.as_bytes())]);
+        run_in(&d, &["check", "x.facts"]).fails_with(error);
     }
 }
 
 #[test]
-fn toml_forms_that_are_accepted() {
+fn fact_line_forms_that_are_accepted() {
     for text in [
-        "load.drag = \"G7\"\nload.bc = \"0.3\"\n",
-        "[load]\ndrag = \"g7\"\n",
-        "[load]\ndrag = \"G7\"\nbc = 0.3\n",
+        "load.drag = G7\nload.bc = 0.3\n",
+        "  load.drag   =   g7   # spaces anywhere\n\n",
+        "load.drag=G7\r\nload.bc=0.3 # no spaces\r\n",
     ] {
-        let d = dir("toml-ok", &[("x.toml", text.as_bytes())]);
-        let r = run_in(&d, &["check", "x.toml"]).ok();
+        let d = dir("facts-ok", &[("x.facts", text.as_bytes())]);
+        let r = run_in(&d, &["check", "x.facts"]).ok();
         assert!(
             !r.out.contains("Missing      load.drag"),
             "{text}\n{}",
@@ -1077,11 +1034,11 @@ fn unknown_presets_list_the_known_ones() {
 
 #[test]
 fn an_explained_command_survives_awkward_file_names() {
-    let name = "my rifle $HOME \"q\" 'x'.toml";
+    let name = "my rifle $HOME \"q\" 'x'.facts";
     let d = dir("awkward", &[(name, TIKKA.as_bytes())]);
     let direct = run_in(
         &d,
-        &["mpbr", name, "eldm-140.toml", "@std", "--vital", "8in"],
+        &["mpbr", name, "eldm-140.facts", "@std", "--vital", "8in"],
     )
     .ok();
     let explained = run_in(
@@ -1089,7 +1046,7 @@ fn an_explained_command_survives_awkward_file_names() {
         &[
             "mpbr",
             name,
-            "eldm-140.toml",
+            "eldm-140.facts",
             "@std",
             "--vital",
             "8in",
@@ -1111,7 +1068,7 @@ fn an_explained_command_survives_awkward_file_names() {
         .find(|l| l.contains("falling to"))
         .unwrap();
     assert!(
-        falling.contains(&answer(&direct, "MPBR").to_string()),
+        falling.contains(&format!(" = {}yd ", answer(&direct, "the MPBR"))),
         "{}",
         again.out
     );
@@ -1157,49 +1114,45 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 #[test]
-fn strict_exits_3_when_the_result_fails_its_own_check() {
-    let code = |test: &str, command: &str, rest: &[&str]| {
-        let d = dir(test, &[]);
-        let mut args = vec![command, "tikka.toml", "eldm-140.toml"];
+fn each_failure_has_its_own_exit_status() {
+    let code = |rest: &[&str]| {
+        let d = dir("status", &[]);
+        let mut args = vec!["solve", "tikka.facts", "eldm-140.facts", "zero-100yd.facts"];
         args.extend_from_slice(rest);
         let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
             .args(&args)
             .current_dir(&d)
             .output()
             .unwrap();
-        (
-            o.status.code(),
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-        )
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        (o.status.code(), err.lines().next().map(str::to_owned))
     };
-    // A weak answer is printed either way, but only --strict says so in the
-    // exit status.
-    let weak = ["@std", "--set", "rifle.zero=5000yd"];
-    let (plain, out) = code("strict", "solve", &weak);
-    assert_eq!(plain, Some(0));
-    assert!(out.contains("Weakly determined"), "{out}");
-    let (strict, again) = code("strict", "solve", &[&weak[..], &["--strict"]].concat());
-    assert_eq!((strict, again), (Some(3), out));
-    // Recipes too.
-    let dope = [&weak[..], &["--at", "300yd", "--strict"]].concat();
-    assert_eq!(code("strict", "dope", &dope).0, Some(3));
-    // A good fit passes.
-    assert_eq!(code("strict", "solve", &["@std", "--strict"]).0, Some(0));
-    // check fails it when unknowns are left free: here, all the weather.
-    assert_eq!(code("strict", "check", &["--strict"]).0, Some(3));
-    assert_eq!(code("strict", "check", &["@std", "--strict"]).0, Some(0));
+    let first = |s: &str| Some(s.to_string());
+    assert_eq!(code(&["@std"]), (Some(0), None));
+    // Input it can't read, like a mistake in the command line.
+    assert_eq!(
+        code(&["@std", "--fact", "load.bc := 0.3x"]),
+        (Some(2), first("error: unreadable"))
+    );
+    // Facts the fit can't meet.
+    assert_eq!(
+        code(&["@std", "--fact", "rifle.elevation := 2mil+-0"]),
+        (Some(1), first("error: unmet"))
+    );
+    // An answer that depends on something free: here, the weather.
+    assert_eq!(
+        code(&["@level", "@calm", "--ask", "height at 300yd"]),
+        (Some(1), first("error: free"))
+    );
+    // Free unknowns no answer depends on are no failure.
+    assert_eq!(code(&["@level", "@calm"]).0, Some(0));
 }
 
-// ---- --set, --free and --drop ----
+// ---- --fact, := and --drop ----
 
 #[test]
 fn unknown_keys_list_every_key() {
-    for flag in ["--free", "--set", "--drop"] {
-        let value = if flag == "--set" {
-            "load.colour=red"
-        } else {
-            "load.colour"
-        };
+    for (flag, value) in [("--drop", "load.colour"), ("--fact", "load.colour := red")] {
         std_run("keys", "check", &[flag, value])
             .fails_with("unknown key load.colour")
             .fails_with("settings: step, max_time");
@@ -1207,30 +1160,46 @@ fn unknown_keys_list_every_key() {
 }
 
 #[test]
-fn malformed_set_flags_are_refused() {
-    std_run("set", "check", &["--set", "load.bc"]).fails_with("write it as key=value");
-    std_run("set", "check", &["--set", "load.bc==0.3"]).fails_with("does not start with a number");
-    std_run("set", "check", &["--set", "wind.from=a=b"]).fails_with("clock direction");
+fn malformed_fact_lines_are_refused() {
+    std_run("set", "check", &["--fact", "load.bc"]).fails_with("write a fact as SUBJECT = VALUE");
+    std_run("set", "check", &["--fact", "load.bc := =0.3"])
+        .fails_with("does not start with a number");
+    std_run("set", "check", &["--fact", "wind.from := a=b"]).fails_with("clock direction");
+    std_run("set", "check", &["--fact", "load.bc 0.3 at 1yd"])
+        .fails_with("write a fact as SUBJECT = VALUE");
 }
 
 #[test]
-fn contradictory_flags_are_refused() {
+fn drops_come_after_facts() {
+    // --drop is read after every --fact, so the BC is unknown.
     std_run(
         "contra",
         "check",
-        &["--drop", "load.bc", "--set", "load.bc=0.3"],
+        &["--drop", "load.bc", "--fact", "load.bc := 0.3"],
     )
-    .fails_with("load.bc is both --set and --drop");
+    .ok()
+    .line("BC", "give load.bc");
 }
 
 #[test]
-fn some_keys_cannot_be_freed() {
-    for key in ["load.mass", "load.drag", "settings.step"] {
-        std_run("unfree", "check", &["--free", key])
-            .fails_with("not something the solver can find");
-    }
-    std_run("unfree", "check", &["--free", "wind.speed"])
-        .fails_with("free wind.from_right, wind.head, or all of wind");
+fn dropping_the_model_leaves_it_unset() {
+    // The drag model is not solved for, so without it nothing is solved.
+    std_run("unfree", "solve", &["--drop", "load.drag"]).fails_with("load.drag is not given");
+    // A wind by speed and direction is dropped whole by either part.
+    let r = std_run(
+        "unfree",
+        "check",
+        &[
+            "--fact",
+            "wind.speed := 5mph",
+            "--fact",
+            "wind.from := 3 o'clock",
+            "--drop",
+            "wind.speed",
+        ],
+    )
+    .ok();
+    r.line("Free", "2");
 }
 
 #[test]
@@ -1239,64 +1208,59 @@ fn freeing_many_counts_them_all() {
         "many-free",
         "check",
         &[
-            "--free",
+            "--drop",
             "weather.temperature",
-            "--free",
+            "--drop",
             "weather.station_pressure",
-            "--free",
+            "--drop",
             "weather.humidity",
         ],
     )
     .ok()
     .line("Free", "3");
-    std_run("many-free", "check", &["--drop", "rifle.zero"])
-        .ok()
-        .line("Free", "2");
+    bare_run("many-free", "check", &[]).ok().line("Free", "2");
 }
 
 #[test]
 fn freeing_twice_is_the_same_as_once_with_a_note() {
-    let once = std_run("free-twice", "check", &["--free", "load.bc"]).ok();
+    let once = std_run("free-twice", "check", &["--drop", "load.bc"]).ok();
     let twice = std_run(
         "free-twice",
         "check",
-        &["--free", "load.bc", "--free", "load.bc"],
+        &["--drop", "load.bc", "--drop", "load.bc"],
     )
     .ok();
-    twice.line("note", "load.bc was not given, so it is already unknown");
-    let rest = |r: &Run| -> Vec<String> {
-        r.out
-            .lines()
-            .filter(|l| !l.starts_with("note"))
-            .map(String::from)
-            .collect()
-    };
-    assert_eq!(rest(&once), rest(&twice));
+    assert!(
+        twice
+            .err
+            .ends_with("note: load.bc was not given, so there is nothing to drop\n"),
+        "{}",
+        twice.err
+    );
+    assert_eq!(once.out, twice.out);
 }
 
 #[test]
 fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
     let plain = std_run("drop-absent", "check", &[]).ok();
     let dropped = std_run("drop-absent", "check", &["--drop", "weather.altitude"]).ok();
-    dropped.line(
-        "note",
-        "weather.altitude was not given, so there is nothing to drop",
+    assert_eq!(
+        dropped.err,
+        "note: weather.altitude was not given, so there is nothing to drop\n"
     );
-    assert!(dropped.out.ends_with(&plain.out), "{}", dropped.out);
+    assert_eq!(dropped.out, plain.out);
 }
 
 #[test]
 fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
-    // An elevation that misses the zero.
-    let wrong = ["--set", "rifle.elevation=2mil"];
+    // An exact elevation that misses the zero.
+    let wrong = ["--fact", "rifle.elevation := 2mil+-0"];
     let commands: &[(&str, &[&str])] = &[
         ("solve", &[]),
         ("table", &[]),
-        ("table", &["--csv"]),
         ("dope", &["--at", "300yd"]),
         ("events", &[]),
         ("zero", &[]),
-        ("solve", &["--strict"]),
     ];
     for (command, extra) in commands {
         let r = std_run("elev-zero", command, &[&wrong[..], extra].concat());
@@ -1308,90 +1272,113 @@ fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
             .collect();
         assert_eq!(labels, ["error", "unmet", "stopped", "hint"], "{}", r.err);
         assert_eq!(r.out, "", "{command}");
-        r.fails_with("unmet: rifle.zero = \"100yd\" (tikka.toml:4): height: 2.8 in, not 0.0 in");
+        r.fails_with(
+            "unmet: \"height at 100yd = 0in\" (zero-100yd.facts:3): height: 2.8 in, not 0.0 in",
+        );
     }
 }
 
 #[test]
 fn a_limit_hit_is_named_even_when_every_fact_is_nearly_met() {
-    let facts = ["--observe", "velocity 2705fps+-1 at 600yd"];
+    let facts = ["--fact", "velocity at 600yd = 2705fps+-1"];
     let r = std_run("at-limit", "fit bc", &facts)
-        .fails_with("no solution found\nstopped: BC hit its limit, ");
-    assert!(!r.err.contains("unmet"), "{}", r.err);
+        .fails_with("error: unmet\nstopped: BC hit its limit, ");
+    assert!(!r.err.contains("\nunmet:"), "{}", r.err);
 }
 
 /// Prose is laid out a fact to a line, so the commands below, on the sample
 /// files, fit an 80-column terminal without relying on its wrapping. A fact
-/// not met is kept on one line however long it is, for programs to read.
+/// not met, an answer that depends on something free, or input that can't be
+/// read is kept on one line however long it is, for programs to read.
 #[test]
 fn prose_fits_in_eighty_columns() {
     let d = dir("width", &[]);
     let cases: &[&[&str]] = &[
-        &["check", "tikka.toml"],
-        &["check", "tikka.toml", "eldm-140.toml"],
-        &["check", "eldm-140.toml"],
+        &["check", "tikka.facts"],
+        &["check", "tikka.facts", "eldm-140.facts", "zero-100yd.facts"],
+        &["check", "eldm-140.facts"],
         &["presets"],
         &["--help"],
         &["solve", "--help"],
         &["table", "--help"],
         &[
             "solve",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
-            "--set",
-            "rifle.elevation=2mil",
+            "--fact",
+            "rifle.elevation := 2mil",
         ],
         &[
             "fit",
             "velocity",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
-            "--observe",
-            "velocity 2600fps at 100yd",
+            "--fact",
+            "velocity at 100yd = 2600fps",
         ],
         &[
             "zero",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
             "--move",
             "200yd",
         ],
-        &["events", "tikka.toml", "eldm-140.toml", "@std"],
+        &[
+            "events",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
+            "@std",
+        ],
         &[
             "mpbr",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
             "--vital",
             "0.01in",
         ],
-        &["dope", "tikka.toml", "eldm-140.toml", "--at", "300yd"],
+        &[
+            "dope",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
+            "--at",
+            "300yd",
+        ],
         &[
             "solve",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
             "--ask",
             "nowhere",
         ],
         &[
             "solve",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
             "--ask",
             "distance at the moon",
         ],
-        &["check", "tikka.toml", "--set", "load.colour=red"],
-        &["check", "tikka.toml", "--set", "wind.from=3furlong"],
-        &["check", "tikka.toml", "@nowhere"],
+        &["check", "tikka.facts", "--fact", "load.colour := red"],
+        &["check", "tikka.facts", "--fact", "wind.from := 3furlong"],
+        &["check", "tikka.facts", "@nowhere"],
         &[
             "table",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@std",
             "--show",
             "drop",
@@ -1400,7 +1387,12 @@ fn prose_fits_in_eighty_columns() {
     for args in cases {
         let r = run_in(&d, args);
         let lines = r.out.lines().chain(r.err.lines());
-        for line in lines.filter(|l| !l.starts_with("unmet: ")) {
+        let labelled = |l: &&str| {
+            ["unmet: ", "free: ", "unreadable: ", "note: "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        };
+        for line in lines.filter(|l| !labelled(l)) {
             assert!(
                 line.chars().count() <= 80,
                 "{args:?} prints a line of {}:\n{line}",
@@ -1419,16 +1411,17 @@ fn sea_level_pressure_needs_an_altitude() {
         &d,
         &[
             "solve",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@level",
             "@calm",
-            "--set",
-            "weather.sea_level_pressure=30inHg",
-            "--set",
-            "weather.temperature=15C",
-            "--set",
-            "weather.humidity=0%",
+            "--fact",
+            "weather.sea_level_pressure := 30inHg",
+            "--fact",
+            "weather.temperature := 15C",
+            "--fact",
+            "weather.humidity := 0%",
         ],
     )
     .fails_with("weather.sea_level_pressure needs weather.altitude");
@@ -1436,25 +1429,25 @@ fn sea_level_pressure_needs_an_altitude() {
 
 #[test]
 fn an_altitude_alone_is_noted_and_ignored() {
-    std_run("altitude", "check", &["--set", "weather.altitude=5000ft"])
-        .ok()
-        .line(
-            "note",
-            "weather.altitude is used only with weather.sea_level_pressure",
-        )
-        .line("Free", "0: ready to solve");
+    let r = std_run(
+        "altitude",
+        "check",
+        &["--fact", "weather.altitude := 5000ft"],
+    )
+    .ok();
+    r.line("Free", "0: ready to solve");
+    assert!(
+        r.err
+            .contains("note: weather.altitude is used only with weather.sea_level_pressure"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
 fn a_step_without_a_range_spaces_the_default_range() {
-    let r = std_run("step-only", "table", &["--step", "250yd", "--csv"]).ok();
-    let first: Vec<&str> = r
-        .out
-        .lines()
-        .skip(1)
-        .map(|l| l.split(',').next().unwrap())
-        .collect();
-    assert_eq!(first, ["100.000", "350.000", "600.000", "850.000"]);
+    let r = std_run("step-only", "table", &["--step", "250yd"]).ok();
+    assert_eq!(distances(&r), ["100yd", "350yd", "600yd", "850yd"]);
 }
 
 #[test]
@@ -1462,10 +1455,10 @@ fn a_one_yard_step_gives_every_row() {
     let r = std_run(
         "one-yard",
         "table",
-        &["--range", "0..100yd", "--step", "1yd", "--csv"],
+        &["--range", "0..100yd", "--step", "1yd"],
     )
     .ok();
-    assert_eq!(r.out.lines().count(), 1 + 101);
+    assert_eq!(distances(&r).len(), 101);
 }
 
 #[test]
@@ -1475,19 +1468,20 @@ fn hints_say_what_to_give_for_each_free_quantity() {
         &d,
         &[
             "check",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@level",
             "@calm",
             "@icao",
-            "--free",
+            "--drop",
             "shot.look_angle",
         ],
     )
     .ok()
     .line("Free", "1: ")
     .line("look angle", "give shot.look_angle, or use @level");
-    std_run("hints", "check", &["--free", "rifle.sight_height"])
+    std_run("hints", "check", &["--drop", "rifle.sight_height"])
         .ok()
         .line("Free", "1 (one combination): ")
         .line("sight height", "give rifle.sight_height");
@@ -1495,16 +1489,16 @@ fn hints_say_what_to_give_for_each_free_quantity() {
         &d,
         &[
             "check",
-            "eldm-140.toml",
+            "eldm-140.facts",
             "@std",
-            "--set",
-            "rifle.sight_height=1.9in",
+            "--fact",
+            "rifle.sight_height := 1.9in",
         ],
     )
     .ok()
     .line("Free", "2: ")
-    .line("elevation", "give rifle.zero, or observe drops")
-    .line("azimuth", "give rifle.zero, or observe windage");
+    .line("elevation", "observe a zero, or drops")
+    .line("azimuth", "observe a zero, or windage");
 }
 
 #[test]
@@ -1521,7 +1515,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
         "shot.look_angle",
         "rifle.sight_height",
     ] {
-        rest.extend(["--free", key]);
+        rest.extend(["--drop", key]);
     }
     let r = std_run("nine", "check", &rest).ok();
     r.line("Free", "9: ");
@@ -1531,7 +1525,7 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
         "rifle.sight_height",
         "shot.look_angle, or use @level",
         "a wind, use @calm, or observe windage",
-        "the weather, or use a preset",
+        "the weather, or a preset",
         "@std gives a level shot, no wind and the ICAO atmosphere at once",
     ] {
         assert!(r.out.contains(hint), "{hint:?} in\n{}", r.out);
@@ -1544,31 +1538,26 @@ fn freeing_nine_keys_gives_a_hint_for_each() {
 fn dope_an_inch_from_the_muzzle() {
     // The bullet is still 1.9 in below the sight, an inch out: about 62° up.
     let r = std_run("dope-inch", "dope", &["--at", "1in", "--angle", "mil"]).ok();
-    let up = answer(&r, "up");
+    let up = answer(&r, "elevation at 1in");
     assert!((1080.0..1095.0).contains(&up), "{}", r.out);
-    assert_eq!(answer(&r, "height"), -1.9);
-    assert_eq!(answer(&r, "velocity"), 2710.0);
+    assert_eq!(answer(&r, "height at 1in"), -1.9);
+    assert_eq!(answer(&r, "velocity at 1in"), 2710.0);
 }
 
 #[test]
 fn a_two_thousand_yard_zero_is_determined() {
-    let r = std_run(
-        "zero-2000",
-        "solve",
-        &["--set", "rifle.zero=2000yd", "--angle", "mil"],
-    )
-    .ok();
-    r.line("Determined", "fitted exactly");
-    let elevation = answer(&r, "elevation");
+    let r = zeroed_run("zero-2000", "solve", "2000yd", &["--angle", "mil"]).ok();
+    r.line("# 6 facts, 6 unknowns", "χ² 0.00");
+    let elevation = answer(&r, "rifle.elevation");
     assert!((30.0..45.0).contains(&elevation), "{}", r.out);
 }
 
 #[test]
-fn a_five_thousand_yard_zero_is_weak() {
-    std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
-        .ok()
-        .line("Weakly determined", "")
-        .line("elevation", "(weak)");
+fn a_five_thousand_yard_zero_is_vague_but_known() {
+    // The 15 fps spread in velocity and 5 % in BC spread the elevation over
+    // 75 moa.
+    let r = zeroed_run("zero-5000", "solve", "5000yd", &[]).ok();
+    assert_eq!(sigma(&r, "rifle.elevation"), "74.66");
 }
 
 #[test]
@@ -1578,22 +1567,23 @@ fn observations_at_the_muzzle() {
         "muzzle-obs",
         "solve",
         &[
-            "--free",
+            "--drop",
             "rifle.sight_height",
-            "--observe",
-            "height -1.9in at 0yd",
+            "--fact",
+            "height at 0yd = -1.9in",
         ],
     )
     .ok();
-    assert_eq!(answer(&r, "sight height"), 1.9);
+    assert_eq!(answer(&r, "rifle.sight_height"), 1.9);
     // A velocity at the muzzle is the muzzle velocity.
     let r = std_run(
         "muzzle-obs",
         "fit velocity",
-        &["--observe", "velocity 2700fps at 0yd"],
+        &["--fact", "velocity at 0yd = 2700fps"],
     )
     .ok();
-    r.line("fitted", "muzzle velocity 2700 fps");
+    assert_eq!(answer(&r, "load.velocity"), 2700.0);
+    r.line("# fitted load.velocity", "");
 }
 
 #[test]
@@ -1602,36 +1592,95 @@ fn fits_from_times_velocities_and_weather() {
         "fit-time",
         "fit bc",
         &[
-            "--free",
+            "--drop",
             "load.velocity",
-            "--observe",
-            "time 1s at 700yd",
-            "--observe",
-            "velocity 1800fps at 700yd",
+            "--fact",
+            "time at 700yd = 1s",
+            "--fact",
+            "velocity at 700yd = 1800fps",
         ],
     )
     .ok()
-    .line("fitted", "BC");
+    .line("# fitted load.bc", "");
     let d = dir("fit-temp", &[]);
     let r = run_in(
         &d,
         &[
             "solve",
-            "tikka.toml",
-            "eldm-140.toml",
+            "tikka.facts",
+            "eldm-140.facts",
+            "zero-100yd.facts",
             "@level",
             "@calm",
-            "--set",
-            "weather.station_pressure=29.92inHg",
-            "--set",
-            "weather.humidity=0%",
-            "--free",
+            "--fact",
+            "weather.station_pressure := 29.92inHg",
+            "--fact",
+            "weather.humidity := 0%",
+            "--drop",
             "weather.temperature",
-            "--observe",
-            "elevation 9.5mil+-0.05 at 1000yd",
+            "--fact",
+            "elevation at 1000yd = 9.5mil+-0.05",
         ],
     )
     .ok();
-    r.line("temperature", "");
-    r.line("correlated", "temperature");
+    r.line("weather.temperature = ", "F");
+    r.line("# correlation ", "weather.temperature");
+}
+
+#[test]
+fn shots_are_named_and_checked() {
+    // A second shot aimed at 200 yd: its crossing is there, and the first
+    // shot keeps its 100 yd zero.
+    let r = std_run(
+        "shots",
+        "solve",
+        &[
+            "--fact",
+            "shot moved changes rifle.elevation",
+            "--fact",
+            "moved: height at 200yd = 0in+-0",
+            "--ask",
+            "moved: height in at 200yd",
+            "--ask",
+            "height in at 200yd",
+        ],
+    )
+    .ok();
+    r.line("moved: rifle.elevation = ", "moa")
+        .line("moved: height at 200yd = ", "0.0in")
+        .line("height at 200yd = -", "in");
+    std_run(
+        "shots-unknown",
+        "solve",
+        &["--fact", "far: height at 200yd = 0in"],
+    )
+    .fails_with("there is no shot named far");
+    std_run(
+        "shots-twice",
+        "solve",
+        &[
+            "--fact",
+            "shot a changes rifle.elevation",
+            "--fact",
+            "shot a changes load.bc",
+        ],
+    )
+    .fails_with("two shots named a");
+    std_run(
+        "shots-key",
+        "solve",
+        &["--fact", "shot a changes load.drag"],
+    )
+    .fails_with("a shot cannot change load.drag");
+    std_run(
+        "shots-usage",
+        "solve",
+        &["--fact", "shot a rifle.elevation"],
+    )
+    .fails_with("write a shot as shot NAME changes KEY");
+    let many: Vec<String> = (0..4)
+        .flat_map(|i| ["--fact".to_string(), format!("shot s{i} changes load.bc")])
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    std_run("shots-many", "solve", &many).fails_with("more than the limit of 3");
 }

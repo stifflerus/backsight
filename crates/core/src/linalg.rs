@@ -3,8 +3,8 @@
 use crate::Real;
 use crate::problem::MAX_UNKNOWNS;
 
-/// Most rows: one per observation and one per prior.
-pub(crate) const MAX_ROWS: usize = crate::problem::MAX_OBSERVATIONS + MAX_UNKNOWNS;
+/// Most rows: one per fact.
+pub(crate) const MAX_ROWS: usize = crate::problem::MAX_FACTS;
 
 pub(crate) type Matrix<R> = [[R; MAX_UNKNOWNS]; MAX_ROWS];
 pub(crate) type Square<R> = [[R; MAX_UNKNOWNS]; MAX_UNKNOWNS];

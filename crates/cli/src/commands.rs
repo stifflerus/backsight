@@ -6,44 +6,21 @@
 //! print the `solve` command it stands for.
 use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
-use crate::input::{self, Changes, Key, Spec};
-use crate::report::{self, Row, System, Units, aligned, aligned_groups, fixed};
+use crate::failure::Failure;
+use crate::input::{self, Key, ObservationIn, ShotIn, Source, Spec, split_shot};
+use crate::lines::Printed;
+use crate::report::{self, System, Units, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
-use backsight_core::{Quantity, Solution, Status};
-use std::sync::atomic::{AtomicBool, Ordering};
+use backsight_core::{Quantity, Solution};
 
-/// The exit status under `--strict` when a result fails its own check. 1 is
-/// an error and 2 a mistake in the command line, so this is 3.
-pub const FAILED_CHECK_STATUS: u8 = 3;
-
-static FAILED_CHECK: AtomicBool = AtomicBool::new(false);
-
-/// Notes, under `--strict`, that the result failed its own check, so that
-/// the program exits with [`FAILED_CHECK_STATUS`] once it has printed.
-pub fn fail_check() {
-    FAILED_CHECK.store(true, Ordering::Relaxed);
-}
-
-pub fn check_failed() -> bool {
-    FAILED_CHECK.load(Ordering::Relaxed)
-}
-
-/// Whether a solved status fails the solve's own check: an answer is too
-/// vague to rely on.
-pub fn fails_check(status: Status) -> bool {
-    status == Status::WeaklyDetermined
-}
-
-/// What a command adds to the user's inputs.
+/// What a command adds to the user's inputs: fact lines, read after the
+/// user's, and questions.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     /// The command's name, shown as the source of what it adds.
     pub name: &'static str,
-    pub set: Vec<String>,
-    pub free: Vec<String>,
-    pub drop: Vec<String>,
-    pub observe: Vec<String>,
+    pub facts: Vec<String>,
     pub asks: Vec<String>,
 }
 
@@ -55,48 +32,21 @@ pub struct Run<'a> {
     pub answers: Vec<(Ask, Answer)>,
 }
 
-fn key_of(set: &str) -> &str {
-    set.split_once('=').map_or(set, |(k, _)| k).trim()
-}
-
-/// The user's changes with the plan's added. Where both set the same key,
-/// the plan's value is used.
-pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
-    let planned: Vec<&str> = plan.set.iter().map(|s| key_of(s)).collect();
-    let mut set: Vec<String> = inputs
-        .set
-        .iter()
-        .filter(|s| !planned.contains(&key_of(s)))
-        .cloned()
-        .collect();
-    set.extend(plan.set.iter().cloned());
-    let union = |mine: &[String], theirs: &[String]| {
-        let mut all = mine.to_vec();
-        all.extend(theirs.iter().filter(|t| !mine.contains(t)).cloned());
-        all
+/// The lines read after the files, each with what gave it: the user's
+/// facts and drops, then the plan's.
+pub fn changes(inputs: &Inputs, plan: &Plan) -> Vec<(String, String)> {
+    let from = |list: &[String], name: &str| -> Vec<(String, String)> {
+        list.iter().map(|l| (l.clone(), name.to_string())).collect()
     };
-    let mut observe: Vec<(String, String)> = inputs
-        .observe
-        .iter()
-        .map(|o| (o.clone(), "--observe".to_string()))
-        .collect();
-    observe.extend(
-        plan.observe
+    let mut lines = from(&inputs.fact, "--fact");
+    lines.extend(
+        inputs
+            .drop
             .iter()
-            .map(|o| (o.clone(), plan.name.to_string())),
+            .map(|d| (format!("drop {d}"), "--drop".to_string())),
     );
-    Changes {
-        set,
-        free: union(&inputs.free, &plan.free),
-        freed_by_command: plan
-            .free
-            .iter()
-            .filter(|f| !inputs.free.contains(f))
-            .cloned()
-            .collect(),
-        drop: union(&inputs.drop, &plan.drop),
-        observe,
-    }
+    lines.extend(from(&plan.facts, plan.name));
+    lines
 }
 
 /// The user's inputs read and built, without the plan or solving: to see
@@ -107,45 +57,104 @@ fn facts(inputs: &Inputs) -> Result<(Spec, Built), String> {
     Ok((spec, built))
 }
 
-/// Reads, builds and solves, insists that nothing is free, answers the
-/// plan's questions, and hands everything to `f`.
-pub fn solved<T>(
+/// Reads, builds and solves, answers the plan's questions, insists that no
+/// answer depends on anything free, and hands everything to `f`.
+pub fn solved(
     inputs: &Inputs,
     plan: &Plan,
-    f: impl FnOnce(Run) -> Result<T, String>,
-) -> Result<T, String> {
-    let spec = input::gather(&inputs.files, &changes(inputs, plan))?;
-    let built = build::build(&spec)?;
+    f: impl FnOnce(Run) -> Result<Printed, Failure>,
+) -> Result<Printed, Failure> {
+    let mut spec = input::gather(&inputs.files, &changes(inputs, plan))?;
+    // The command's own questions first, then any the facts ask.
+    let given: Vec<String> = spec.asks.iter().map(|(a, _)| a.clone()).collect();
     let asks = plan
         .asks
         .iter()
-        .map(|a| Ask::parse(a, inputs.system()))
+        .chain(&given)
+        .map(|a| ask_in(&mut spec, a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
-    if built.mass_kg.is_none() && asks.iter().any(Ask::needs_mass) {
-        return Err("a question involving energy needs load.mass".into());
-    }
+    let built = build::build(&spec)?;
     let problem = built.problem();
     let solution = problem
         .solve()
         .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-    report::require_determined(&spec, &solution)?;
-    if inputs.strict && fails_check(solution.status()) {
-        fail_check();
-    }
     let mut answers = Vec::new();
     for a in asks {
-        let answer = match a.asked {
-            Asked::Key(_) => crate::invert::answer(inputs, plan, &a, &solution)?,
-            Asked::Measure(_) => a.answer(&solution)?,
-        };
+        let answer = a.answer(&solution)?;
         answers.push((a, answer));
     }
-    f(Run {
+    let source = if plan.name.is_empty() {
+        "--ask"
+    } else {
+        plan.name
+    };
+    let free: Vec<(String, Vec<Quantity>)> = answers
+        .iter()
+        .map(|(a, answer)| (format!("\"{}\" ({source})", a.text), answer.free()))
+        .filter(|(_, free)| !free.is_empty())
+        .collect();
+    if !free.is_empty() {
+        return Err(report::free(&spec, &free));
+    }
+    let mut printed = f(Run {
         spec: &spec,
         built: &built,
         solution: &solution,
         answers,
-    })
+    })?;
+    let mut notes = report::notes_of(&spec, &built);
+    notes.append(&mut printed.notes);
+    printed.notes = notes;
+    Ok(printed)
+}
+
+/// Reads a question, about the first shot or one a `NAME:` prefix names.
+/// A question about an input where a condition holds is a shot of its own:
+/// one that changes the input and in which the condition holds exactly. It
+/// is added to `spec`, and the answer is the input's value in that shot.
+fn ask_in(spec: &mut Spec, text: &str, system: System) -> Result<Ask, String> {
+    let (name, rest) = split_shot(text);
+    let shot = spec.shot_index(name, text)?;
+    let mut ask = Ask::parse(rest, system)?;
+    ask.text = text.trim().to_string();
+    ask.shot = shot;
+    ask.shot_name = name.unwrap_or_default().to_string();
+    let (Asked::Key(key), crate::ask::Query::Inverse { condition, at }) = (ask.asked, ask.query)
+    else {
+        return Ok(ask);
+    };
+    if shot != 0 {
+        return Err(format!(
+            "--ask \"{}\": an input where a condition holds is asked of the first shot; \
+             for another, declare a shot that changes the input and give it the \
+             condition as a fact",
+            ask.text
+        ));
+    }
+    let name = (1..)
+        .map(|n| format!("ask{n}"))
+        .find(|n| spec.shots.iter().all(|s| &s.name != n))
+        .expect("some name is free");
+    spec.shots.push(ShotIn {
+        name: name.clone(),
+        changes: vec![key],
+        source: Source::Flag("--ask".into()),
+    });
+    ask.shot = spec.shots.len();
+    ask.shot_name = name;
+    spec.observations.push(ObservationIn {
+        at,
+        observed: condition.observed,
+        value: units::Value {
+            si: condition.value,
+            sigma: Some(0.0),
+        },
+        text: ask.text.clone(),
+        source: Source::Flag("--ask".into()),
+        shot: ask.shot,
+        shot_name: ask.shot_name.clone(),
+    });
+    Ok(ask)
 }
 
 /// Quotes a word for a POSIX shell, if it needs it.
@@ -170,7 +179,6 @@ fn quote(word: &str) -> String {
 
 /// The `solve` command a plan stands for.
 pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
-    let c = changes(inputs, plan);
     let mut words = vec!["backsight".to_string(), "solve".to_string()];
     words.extend(inputs.files.iter().map(|f| quote(f)));
     let mut option = |name: &str, values: &[String]| {
@@ -179,19 +187,9 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
             words.push(quote(v));
         }
     };
-    // A value the command frees is only where the solver starts, and `solve`
-    // refuses a key that is both set and free, so leave it out.
-    let set: Vec<String> = c
-        .set
-        .iter()
-        .filter(|s| !c.freed_by_command.iter().any(|f| f == key_of(s)))
-        .cloned()
-        .collect();
-    option("--set", &set);
-    option("--free", &c.free);
-    option("--drop", &c.drop);
-    let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
-    option("--observe", &observed);
+    option("--fact", &inputs.fact);
+    option("--drop", &inputs.drop);
+    option("--fact", &plan.facts);
     option("--ask", &plan.asks);
     if inputs.units == Units::Metric {
         words.push("--units".into());
@@ -201,14 +199,11 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
         words.push("--angle".into());
         words.push(angle.unit().into());
     }
-    if inputs.strict {
-        words.push("--strict".into());
-    }
     words.join(" ") + "\n"
 }
 
 /// The questions about where the trajectory meets the line of sight, in the
-/// order [`crossings`] expects.
+/// order [`crossing_notes`] expects.
 fn crossing_asks(system: System) -> Vec<String> {
     let (d, h) = (system.distance(), system.small_length());
     vec![
@@ -219,79 +214,30 @@ fn crossing_asks(system: System) -> Vec<String> {
     ]
 }
 
-/// Rows for the near zero, the far zero and the highest point, and a note
-/// to print after them. When the highest point is within its own
-/// uncertainty of the line of sight, the near zero may not exist at all, and
-/// it is shown without a ±.
-fn crossings(system: System, answered: &[(Ask, Answer)]) -> (Vec<Row>, String) {
+/// Notes on the crossings: when the highest point is within its own
+/// uncertainty of the line of sight, the near zero may not exist at all;
+/// when it is below, there are none.
+fn crossing_notes(system: System, answered: &[(Ask, Answer)]) -> Vec<String> {
     let h = system.small_length();
-    let top = value_in(&answered[0].1, h);
-    let row = |label: &str, (ask, answer): &(Ask, Answer), note: &str| ask.row(label, answer, note);
-    match top {
-        Some((height, spread)) if height > 0.0 => {
-            let doubtful = height < 2.0 * spread;
-            let mut near = row("near zero", &answered[2], "");
-            if doubtful && !matches!(answered[2].1, Answer::Never(_)) {
-                near.2 = report::unit_label(&answered[2].0.unit).to_string();
-                near.3 = "may not exist; see below".into();
-            }
-            let places = if height < 1.0 { 2 } else { 1 };
-            let rows = vec![
-                near,
-                row("far zero", &answered[3], ""),
-                row(
-                    "highest point",
-                    &answered[1],
-                    &format!("{} {h} above the line of sight", fixed(height, places)),
-                ),
-            ];
-            let note = if doubtful {
-                format!(
-                    "  The highest point is only {} {h} (±{}) above the line of sight.\n  \
-                     So the bullet may only touch the line, or not reach it at all.\n  \
-                     Where it crosses is not well defined. A farther zero gives clear crossings.\n",
-                    fixed(height, 2),
-                    fixed(spread, 2)
-                )
-            } else {
-                String::new()
-            };
-            (rows, note)
-        }
-        _ => (
-            vec![
-                (
-                    "near zero".into(),
-                    "none".into(),
-                    String::new(),
-                    String::new(),
-                ),
-                (
-                    "far zero".into(),
-                    "none".into(),
-                    String::new(),
-                    String::new(),
-                ),
-            ],
-            "  The bullet never rises above the line of sight.\n".into(),
-        ),
+    let (ask, answer) = &answered[0];
+    let shot = if ask.shot_name.is_empty() {
+        String::new()
+    } else {
+        format!("{}: ", ask.shot_name)
+    };
+    match value_in(answer, h) {
+        Some((height, spread)) if height > 0.0 && height < 2.0 * spread => vec![format!(
+            "{shot}the highest point is only {}{h} +- {} above the line of sight, so the \
+             bullet may only touch it, and the near zero may not exist; a farther zero \
+             gives clear crossings",
+            fixed(height, 2),
+            fixed(spread, 2)
+        )],
+        Some((height, _)) if height > 0.0 => Vec::new(),
+        _ => vec![format!(
+            "{shot}the bullet never rises above the line of sight"
+        )],
     }
-}
-
-/// The crossings as text, with any note after a blank line.
-fn crossing_text(system: System, answered: &[(Ask, Answer)]) -> String {
-    let (rows, note) = crossings(system, answered);
-    let mut out = aligned(&rows);
-    if !note.is_empty() {
-        out += "\n";
-        out += &note;
-    }
-    out
-}
-
-/// The angle unit to dial in, and the other one to show beside it.
-fn angle_units(system: System) -> (&'static str, &'static str) {
-    (system.angle.unit(), system.angle.other().unit())
 }
 
 /// Checks a distance given to an option, so that a mistake is reported
@@ -312,232 +258,173 @@ fn distance_option(option: &str, d: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
+/// What a recipe prints: the counts as a comment, then every answer as fact
+/// lines, with a comment on any answer `comments` names by its number.
+fn answered(run: &Run, comments: &[(usize, String)]) -> Printed {
+    let mut notes = Vec::new();
+    let mut out = crate::lines::comment(&report::status_line(run.solution));
+    for (i, (ask, answer)) in run.answers.iter().enumerate() {
+        let lines = ask.lines(answer, &mut notes);
+        match comments.iter().find(|(j, _)| *j == i) {
+            Some((_, c)) => {
+                for line in lines.lines() {
+                    out += &crate::lines::with_comment(line, c);
+                }
+            }
+            None => out += &lines,
+        }
+    }
+    Printed { out, notes }
+}
+
+pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<Printed, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
-    let (angle, other) = angle_units(system);
     let (_, built) = facts(inputs)?;
     let mut plan = Plan {
         name: "dope",
         ..Default::default()
     };
+    let angle = system.angle.unit();
     for d in distances {
         distance_option("--at", d)?;
+        let d = d.trim();
         let v = system.observed_unit(input::Observed::Velocity).0;
-        let mut asks = vec![
+        plan.asks.extend([
             format!("elevation {angle} at {d}"),
-            format!("elevation {other} at {d}"),
             format!("windage {angle} at {d}"),
-            format!("windage {other} at {d}"),
             format!("height {} at {d}", system.small_length()),
             format!("velocity {v} at {d}"),
-            format!("time s at {d}"),
-        ];
-        if built.mass_kg.is_some() {
-            asks.push(format!(
-                "energy {} at {d}",
-                system.observed_unit(input::Observed::Energy).0
-            ));
+        ]);
+        if built.mass_given {
+            let e = system.observed_unit(input::Observed::Energy).0;
+            plan.asks.push(format!("energy {e} at {d}"));
         }
-        plan.asks.extend(asks);
+        plan.asks.push(format!("time s at {d}"));
     }
     if recipe.explain {
-        return Ok(explain(inputs, &plan));
+        return Ok(explain(inputs, &plan).into());
     }
-    solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
-        let per = if built.mass_kg.is_some() { 8 } else { 7 };
-        let mut groups = Vec::new();
-        for block in run.answers.chunks(per) {
-            let mut rows = Vec::new();
-            let angle = |i: usize, up: &str, down: &str| {
-                let (ask, answer) = &block[i];
-                let shown = value_in(answer, angle).map_or(0.0, |v| v.0);
-                let way = if shown < 0.0 { down } else { up };
-                // No figure in the other unit where there is no answer.
-                let beside = value_in(&block[i + 1].1, other).map_or_else(String::new, |v| {
-                    format!("{} {other}", fixed(v.0.abs(), report::places(other)))
-                });
-                let mut row = ask.row(way, answer, &beside);
-                row.1 = row.1.trim_start_matches('-').to_string();
-                row
-            };
-            rows.push(angle(0, "up", "down"));
-            rows.push(angle(2, "right", "left"));
-            for (label, i) in [("height", 4), ("velocity", 5), ("energy", 7), ("time", 6)] {
-                if let Some((ask, answer)) = block.get(i) {
-                    rows.push(ask.row(label, answer, ""));
-                }
-            }
-            groups.push(rows);
-        }
-        for (i, (d, table)) in distances.iter().zip(aligned_groups(&groups)).enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str(&format!("{}\n", units::shown(d)));
-            out.push_str(&table);
-        }
-        Ok(out)
-    })
+    solved(inputs, &plan, |run| Ok(answered(&run, &[])))
 }
 
-pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
+/// Questions asked of a named shot.
+fn in_shot(name: &str, asks: Vec<String>) -> Vec<String> {
+    asks.into_iter().map(|a| format!("{name}: {a}")).collect()
+}
+
+pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<Printed, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
-    let (angle, other) = angle_units(system);
-    let (spec, _) = facts(inputs)?;
-    let mut first = Plan {
+    let mut plan = Plan {
         name: "zero",
         asks: crossing_asks(system),
         ..Default::default()
     };
-    let second = match to {
-        None => None,
-        Some(d) => {
-            distance_option("--move", d)?;
-            first.asks.push(format!("elevation {angle} at {d}"));
-            first.asks.push(format!("elevation {other} at {d}"));
-            let mut plan = Plan {
-                name: "zero",
-                set: vec![format!("rifle.zero={}", d.trim())],
-                asks: crossing_asks(system),
-                ..Default::default()
-            };
-            if spec.given.contains_key(&Key::Elevation) {
-                plan.free.push("rifle.elevation".into());
-            }
-            Some((units::shown(d), plan))
-        }
-    };
+    // A new zero is a second shot, aimed so that the bullet meets the line
+    // of sight there; everything else is shared with the first.
+    let moved = to.map(str::trim);
+    if let Some(d) = moved {
+        distance_option("--move", d)?;
+        let h = system.small_length();
+        plan.asks
+            .push(format!("elevation {} at {d}", system.angle.unit()));
+        plan.facts.extend([
+            "shot moved changes rifle.elevation rifle.azimuth".to_string(),
+            format!("moved: height at {d} = 0{h} +-0"),
+            format!("moved: right at {d} = 0{h} +-0"),
+        ]);
+        plan.asks.extend(in_shot("moved", crossing_asks(system)));
+    }
     if recipe.explain {
-        let mut out = explain(inputs, &first);
-        if let Some((_, plan)) = &second {
-            out += &explain(inputs, plan);
-        }
-        return Ok(out);
+        return Ok(explain(inputs, &plan).into());
     }
-    let mut out = solved(inputs, &first, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
-        match run.spec.given.get(&Key::Zero) {
-            Some(z) if !run.spec.drop_zero_height => {
-                out += &format!("Zeroed at {} ({})\n", z.text, z.source);
-            }
-            _ => out += "As given\n",
+    solved(inputs, &plan, |run| {
+        let dial = moved.map(|d| (4, format!("dial this to move the zero to {d}")));
+        let mut printed = answered(&run, &dial.into_iter().collect::<Vec<_>>());
+        printed
+            .notes
+            .extend(crossing_notes(system, &run.answers[..4]));
+        if moved.is_some() {
+            printed
+                .notes
+                .extend(crossing_notes(system, &run.answers[5..9]));
         }
-        out += &crossing_text(system, &run.answers[..4]);
-        if let Some((d, _)) = &second {
-            let (ask, answer) = &run.answers[4];
-            let (value, rest) = ask.format(answer);
-            let way = if value.starts_with('-') { "down" } else { "up" };
-            let beside = value_in(&run.answers[5].1, other).map_or_else(String::new, |v| {
-                format!("   ({} {other})", fixed(v.0.abs(), report::places(other)))
-            });
-            out += &format!(
-                "\nMoved to {d}: dial {way} {} {rest}{beside}\n",
-                value.trim_start_matches('-'),
-            );
-        }
-        Ok(out)
-    })?;
-    if let Some((_, plan)) = &second {
-        out += &solved(inputs, plan, |run| Ok(crossing_text(system, &run.answers)))?;
-    }
-    Ok(out)
+        Ok(printed)
+    })
 }
 
-pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
+pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<Printed, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let size = units::parse(vital, Dim::Length).map_err(|e| format!("--vital: {e}"))?;
     if size.sigma.is_some() || size.si <= 0.0 {
-        return Err(format!(
-            "--vital \"{vital}\": give the height of the vital zone, above zero"
-        ));
+        return Err(
+            format!("--vital \"{vital}\": give the height of the vital zone, above zero").into(),
+        );
     }
     let (number, unit) = units::number_and_unit(vital)?;
     let half = number / 2.0;
-    let (spec, built) = facts(inputs)?;
+    let (_, built) = facts(inputs)?;
     let d = system.distance();
-    let mut plan = Plan {
-        name: "mpbr",
-        observe: vec![format!(
-            "height {half}{unit}+-{}{unit} at highest",
-            half / 1000.0
-        )],
-        asks: vec![
-            format!("distance {d} at far zero"),
-            format!("distance {d} at near zero"),
-            format!("distance {d} at highest"),
-            format!("distance {d} at falling to -{half}{unit}"),
-        ],
-        ..Default::default()
-    };
+    // The zero for the MPBR is a second shot, aimed so that the highest
+    // point is half the vital zone up; everything else is shared.
+    let mut asks = vec![
+        format!("distance {d} at far zero"),
+        format!("distance {d} at near zero"),
+        format!("distance {d} at highest"),
+        format!("distance {d} at falling to -{half}{unit}"),
+        // Most ranges are 100 yd or 100 m: where to put the bullet there
+        // for the zero that gives the MPBR.
+        format!("height {} at 100{d}", system.small_length()),
+    ];
     let sight = built.value(Quantity::SightHeightM);
     let low_start = sight > size.si / 2.0;
     if low_start {
-        plan.asks
-            .push(format!("distance {d} at rising to -{half}{unit}"));
+        asks.push(format!("distance {d} at rising to -{half}{unit}"));
     }
-    // Most ranges are 100 yd or 100 m: where to put the bullet there for
-    // the zero that gives the MPBR.
-    plan.asks
-        .push(format!("height {} at 100{d}", system.small_length()));
-    if spec.given.contains_key(&Key::Zero) {
-        plan.drop.push("rifle.zero.height".into());
-    }
-    if spec.given.contains_key(&Key::Elevation) {
-        plan.free.push("rifle.elevation".into());
-    }
+    let plan = Plan {
+        name: "mpbr",
+        // Met to a thousandth of the zone: exactly enough, and an exact fact
+        // here can lead the search astray when much is free.
+        facts: vec![
+            "shot mpbr changes rifle.elevation".into(),
+            format!(
+                "mpbr: height at highest = {half}{unit} +- {}{unit}",
+                half / 1000.0
+            ),
+        ],
+        asks: in_shot("mpbr", asks),
+    };
     if recipe.explain {
-        return Ok(explain(inputs, &plan));
+        return Ok(explain(inputs, &plan).into());
     }
     solved(inputs, &plan, |run| {
-        let mut out = format!(
-            "mpbr        stays within {half} {unit} of the line of sight out to the MPBR\n"
-        );
-        out += &report::table_summary(run.spec, run.built, run.solution);
-        let a = &run.answers;
-        let row = |label: &str, i: usize, note: &str| a[i].0.row(label, &a[i].1, note);
-        let mut rows = vec![
-            row("zero at", 0, "set your zero here"),
-            row("near zero", 1, ""),
-            row(
-                "highest point",
-                2,
-                &format!("{half} {unit} above the line of sight"),
-            ),
+        let mut comments = vec![
+            (0, "set your zero here".to_string()),
+            (2, format!("{half}{unit} above the line of sight")),
+            (3, "the MPBR".to_string()),
+            (4, format!("sight in here on a 100{d} range")),
         ];
         if low_start {
-            rows.push(row(
-                "near limit",
-                4,
-                &format!("rises through -{half} {unit}"),
-            ));
-        } else {
+            comments.push((5, "the near limit".to_string()));
+        }
+        let mut printed = answered(&run, &comments);
+        printed.out = crate::lines::comment(&format!(
+            "mpbr: within {half}{unit} of the line of sight out to the MPBR"
+        )) + &printed.out;
+        if !low_start {
             let h = system.small_length();
-            rows.push((
-                "near limit".into(),
-                "muzzle".into(),
-                String::new(),
-                format!(
-                    "the sight height, {} {h}, is within {half} {unit}",
-                    fixed(units::to_unit(sight, h), 1)
-                ),
+            printed.notes.push(format!(
+                "the near limit is the muzzle: the sight height, {}{h}, is within {half}{unit}",
+                fixed(units::to_unit(sight, h), 1)
             ));
         }
-        rows.push(row(
-            &format!("at 100 {d}"),
-            a.len() - 1,
-            &format!("sight in here on a 100 {d} range"),
-        ));
-        rows.push(row("MPBR", 3, &format!("falls through -{half} {unit}")));
-        out += &aligned(&rows);
-        Ok(out)
+        Ok(printed)
     })
 }
 
-pub fn events(recipe: &Recipe) -> Result<String, String> {
+pub fn events(recipe: &Recipe) -> Result<Printed, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let d = system.distance();
@@ -551,55 +438,42 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         plan.asks.push(format!("time s at {at}"));
     }
     if recipe.explain {
-        return Ok(explain(inputs, &plan));
+        return Ok(explain(inputs, &plan).into());
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
-        let (mut rows, note) = crossings(system, &run.answers[..4]);
         let muzzle = run
             .solution
             .shot()
-            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::Time(0.0)))
-            .map_err(report::error)?;
-        for (label, i, mach) in [
-            ("transonic (mach 1.2)", 4, 1.2),
-            ("subsonic (mach 1.0)", 6, 1.0),
-        ] {
-            let (ask, answer) = &run.answers[i];
-            let (time, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
-            let mut row = ask.row(label, answer, &format!("after {time} s"));
-            // More flight time would not help a bullet that starts slower.
-            if matches!(answer, Answer::Never(_)) && muzzle.mach <= mach {
-                row.3 = format!("starts below it, at mach {}", fixed(muzzle.mach, 2));
+            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::time(0.0)))
+            .map_err(|e| Failure::from(report::error(e)))?;
+        // More flight time would not help a bullet that starts slower.
+        let mut comments = Vec::new();
+        for (i, mach) in [(4, 1.2), (6, 1.0)] {
+            if matches!(run.answers[i].1, Answer::Never(_)) && muzzle.mach <= mach {
+                let c = format!("starts below it, at mach {}", fixed(muzzle.mach, 2));
+                comments.push((i, c.clone()));
+                comments.push((i + 1, c));
             }
-            rows.push(row);
         }
-        out += &aligned(&rows);
-        if !note.is_empty() {
-            out += "\n";
-            out += &note;
-        }
-        Ok(out)
+        let mut printed = answered(&run, &comments);
+        printed
+            .notes
+            .extend(crossing_notes(system, &run.answers[..4]));
+        Ok(printed)
     })
 }
 
-pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
+pub fn fit(recipe: &Recipe, key: Key) -> Result<Printed, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let (spec, _) = facts(inputs)?;
     let plan = Plan {
         name: "fit",
-        free: vec![key.path().to_string()],
+        facts: vec![format!("drop {}", key.path())],
         ..Default::default()
     };
     if recipe.explain {
-        return Ok(explain(inputs, &plan));
-    }
-    if spec.observations.is_empty() {
-        return Err(format!(
-            "fitting {} needs observations\n  give drops, velocities or times in [[observe]] blocks",
-            key.path()
-        ));
+        return Ok(explain(inputs, &plan).into());
     }
     let quantity = match key {
         Key::Bc => Quantity::BallisticCoefficientKgM2,
@@ -614,35 +488,28 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
             .iter()
             .find(|e| e.quantity == quantity)
             .expect("the fitted quantity is unknown");
-        let shown = report::format_quantity(system, quantity, fitted.value, Some(fitted.sigma));
-        out += &format!("\n  fitted       {} {shown}\n", build::name_of(quantity));
+        if fitted.is_free() {
+            let what = format!("the fitted {}", build::name_of(quantity));
+            let free = run.solution.estimates().iter().filter(|e| e.is_free());
+            return Err(report::free(
+                run.spec,
+                &[(what, free.map(|e| e.quantity).collect())],
+            ));
+        }
+        let mut said = format!("fitted {}", key.path());
         if let Some(e) = before {
             let was = e.number();
             // Both are uncertain when the given value was a prior.
             let spread = fitted.sigma.hypot(was.sigma.unwrap_or(0.0));
             let apart = (fitted.value - was.si).abs() / spread;
-            out += &format!(
-                "  given        \"{}\" ({}), {}σ apart\n",
+            said += &format!(
+                "; given \"{}\" ({}), {}σ apart",
                 e.text,
                 e.source,
                 fixed(apart, 1)
             );
         }
-        Ok(out)
+        out += &crate::lines::comment(&said);
+        Ok(out.into())
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_weak_fits_fail_the_strict_check() {
-        assert!(fails_check(Status::WeaklyDetermined));
-        for good in [Status::Determined, Status::Overdetermined] {
-            assert!(!fails_check(good), "{good:?}");
-        }
-        // Distinct from an error (1) and a usage mistake (2, from clap).
-        assert_eq!(FAILED_CHECK_STATUS, 3);
-    }
 }

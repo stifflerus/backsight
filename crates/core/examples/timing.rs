@@ -20,43 +20,78 @@ fn main() -> Result<(), Error> {
         black_box(shot).at_distance(1000.0)
     });
 
-    let zero = [Observation::zero(units::yards(100.0))];
-    let elevation = [Unknown::new(Quantity::ElevationRad)];
+    let zero = Fact::measure(Event::distance(units::yards(100.0)), Measure::HeightM, 0.0);
     let mut p = Problem::new(shot);
-    p.observations = &zero;
-    p.unknowns = &elevation;
+    let facts: Vec<_> = core::iter::once(zero)
+        .chain(p.shot_facts(&[Quantity::ElevationRad]))
+        .collect();
+    p.facts = &facts;
     time("zero: 1 unknown", 200, || black_box(p).solve());
+
+    // The same zero as the command line poses it: every given value a prior
+    // with its default uncertainty, so all of them are unknowns too.
+    use Quantity::*;
+    let windage = Fact::measure(Event::distance(units::yards(100.0)), Measure::WindageM, 0.0);
+    let priors: Vec<_> = [zero, windage]
+        .into_iter()
+        .chain([
+            Fact::input(MuzzleVelocityMps, 823.0, 8.23),
+            Fact::input(BallisticCoefficientKgM2, bc.kg_m2(), 0.05 * bc.kg_m2()),
+            Fact::input(SightHeightM, 0.05, 0.001),
+        ])
+        .chain(p.shot_facts(&[
+            ElevationRad,
+            AzimuthRad,
+            MuzzleVelocityMps,
+            BallisticCoefficientKgM2,
+            SightHeightM,
+        ]))
+        .collect();
+    let mut wide = p;
+    wide.facts = &priors;
+    let n = wide.unknowns().1;
+    time(&format!("zero with priors: {n} unknowns"), 200, || {
+        black_box(wide).solve()
+    });
 
     let zeroed = p.solve()?;
     let truth = zeroed.shot()?;
-    let mut drops = vec![zero[0]];
+    let mut drops = vec![zero];
     for d in [300.0, 600.0, 1000.0] {
-        let at = Event::Distance(units::yards(d));
+        let at = Event::distance(units::yards(d));
         let value = truth
             .fly()?
             .advance_to(at)?
             .elevation_correction_rad()
             .unwrap();
-        drops.push(Observation::new(at, Measure::ElevationCorrectionRad, value));
+        drops.push(Fact::measure(at, Measure::ElevationCorrectionRad, value));
     }
-    let two = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::BallisticCoefficientKgM2).with_guess(180.0),
-    ];
-    let three = [
-        two[0],
-        two[1],
-        Unknown::new(Quantity::MuzzleVelocityMps).with_guess(780.0),
-    ];
-    p.observations = &drops;
-    p.unknowns = &two;
+    // The search starts from a wrong BC and velocity.
+    let mut start = shot;
+    start.drag = Drag::table(&G7, BallisticCoefficient::from_kg_m2(180.0));
+    start.muzzle_velocity_mps = 780.0;
+    let mut p = Problem::new(start);
+    let mut two = drops.clone();
+    two.push(Fact::exact(Quantity::MuzzleVelocityMps, 823.0));
+    two.extend(p.shot_facts(&[
+        Quantity::ElevationRad,
+        Quantity::BallisticCoefficientKgM2,
+        Quantity::MuzzleVelocityMps,
+    ]));
+    let mut three = drops;
+    three.extend(p.shot_facts(&[
+        Quantity::ElevationRad,
+        Quantity::BallisticCoefficientKgM2,
+        Quantity::MuzzleVelocityMps,
+    ]));
+    p.facts = &two;
     let evaluations = p.solve()?.evaluations();
     time(
         &format!("BC from 3 drops: 2 unknowns, {evaluations} evaluations"),
         100,
         || black_box(p).solve(),
     );
-    p.unknowns = &three;
+    p.facts = &three;
     let evaluations = p.solve()?.evaluations();
     time(
         &format!("BC and v0 from 3 drops: 3 unknowns, {evaluations} evaluations"),

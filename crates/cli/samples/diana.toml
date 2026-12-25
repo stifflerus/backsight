@@ -1,4 +1,0 @@
-# A rifle: what stays the same from day to day.
-[rifle]
-sight_height = "1.9in"
-zero         = "10yd"   # on target in height and windage

@@ -1,0 +1,8 @@
+# One day at the range: the weather, and where the shots went.
+weather.temperature      = 41F
+weather.station_pressure = 25.10inHg
+weather.humidity         = 30%
+
+elevation at 600yd  = 3.9mil
+elevation at 1000yd = 8.6mil +- 0.1
+windage at 1000yd   = -0.4mil

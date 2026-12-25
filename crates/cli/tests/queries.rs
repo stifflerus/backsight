@@ -25,61 +25,77 @@ impl Run {
         );
         self
     }
-    /// The lines of the answer to the question described as `heading`: its
-    /// heading, then the solutions and notes under it.
-    fn block(&self, heading: &str) -> Vec<&str> {
-        let mut lines = self.out.lines().map(str::trim);
-        let first = lines
-            .position(|l| l.starts_with(heading))
-            .unwrap_or_else(|| panic!("no answer {heading:?} in\n{}", self.out));
-        let all: Vec<&str> = self.out.lines().collect();
-        let indent = |l: &str| l.len() - l.trim_start().len();
-        let base = indent(all[first]);
-        let mut block = vec![all[first].trim()];
-        for l in &all[first + 1..] {
-            if indent(l) <= base {
-                break;
-            }
-            block.push(l.trim());
-        }
+    /// The fact lines whose subject, less any shot, starts with `start`.
+    fn block(&self, start: &str) -> Vec<&str> {
+        let block: Vec<&str> = self
+            .out
+            .lines()
+            .filter(|l| subject(l).is_some_and(|s| s.starts_with(start)))
+            .collect();
+        assert!(!block.is_empty(), "no answer {start:?} in\n{}", self.out);
         block
     }
-    /// The first number on the line of output that starts with `label`.
-    fn number(&self, label: &str) -> f64 {
+    /// The fact line whose subject, less any shot, is `label`. With more
+    /// than one, the last: the answer, not the solved value before it.
+    fn line(&self, label: &str) -> &str {
+        self.out
+            .lines()
+            .rfind(|l| subject(l) == Some(label))
+            .unwrap_or_else(|| panic!("no fact {label:?} in\n{}", self.out))
+    }
+    /// The number of the fact that answers `ask`, which is its comment.
+    fn asked(&self, ask: &str) -> f64 {
         let line = self
             .out
             .lines()
-            .map(str::trim)
-            .find(|l| l.starts_with(label))
-            .unwrap_or_else(|| panic!("no line starting {label:?} in\n{}", self.out));
-        first_number(&line[label.len()..])
+            .find(|l| l.ends_with(&format!(" # {ask}")))
+            .unwrap_or_else(|| panic!("no answer to {ask:?} in\n{}", self.out));
+        first_number(value(line))
+    }
+    /// The number of the fact `label`.
+    fn number(&self, label: &str) -> f64 {
+        first_number(value(self.line(label)))
     }
 }
 
-fn first_number(text: &str) -> f64 {
-    text.split_whitespace()
-        .find_map(|w| w.parse().ok())
-        .unwrap_or_else(|| panic!("no number in {text:?}"))
+/// A fact line's subject, less any shot.
+fn subject(line: &str) -> Option<&str> {
+    if line.starts_with('#') {
+        return None;
+    }
+    let (s, _) = line.split_once(" = ")?;
+    Some(s.split_once(": ").map_or(s, |(_, s)| s).trim())
 }
 
-/// The numbers of a block's solution lines, in order.
+/// A fact line's value, such as `75yd`.
+fn value(line: &str) -> &str {
+    let rest = line.split_once(" = ").map_or("", |(_, r)| r);
+    rest.split_whitespace().next().unwrap_or("")
+}
+
+/// The σ of a fact line.
+fn sigma(line: &str) -> f64 {
+    let rest = line.split_once(" +- ").expect(line).1;
+    first_number(rest.split_whitespace().next().unwrap())
+}
+
+/// The leading number of a value such as `2.3moa`.
+fn first_number(text: &str) -> f64 {
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || "+-.e".contains(c)))
+        .unwrap_or(text.len());
+    text[..end]
+        .parse()
+        .unwrap_or_else(|_| panic!("no number in {text:?}"))
+}
+
+/// The numbers of a block's solutions, in order.
 fn solutions(block: &[&str]) -> Vec<f64> {
-    block[1..]
+    block
         .iter()
-        .filter(|l| {
-            let w = l.split_whitespace().next().unwrap_or("");
-            w.parse::<f64>().is_ok() || ["rising", "falling"].contains(&w) || l.contains(" of ")
-        })
-        .map(|l| {
-            let words: Vec<&str> = l.split_whitespace().collect();
-            // Skip a label: "rising", "1 of 2".
-            let skip = match words.as_slice() {
-                [_, "of", _, ..] => 3,
-                [w, ..] if w.parse::<f64>().is_err() => 1,
-                _ => 0,
-            };
-            first_number(&words[skip..].join(" "))
-        })
+        .map(|l| value(l))
+        .filter(|v| *v != "none")
+        .map(first_number)
         .collect()
 }
 
@@ -100,9 +116,26 @@ fn run(args: &[&str]) -> Run {
     }
 }
 
+/// `solve` on the sample rifle and load in standard air, zeroed at `at`,
+/// with `rest`.
+fn zeroed_solve(at: &str, rest: &[&str]) -> Run {
+    let height = format!("height at {at} = 0in");
+    let right = format!("right at {at} = 0in");
+    let mut args = vec!["solve", "tikka.facts", "eldm-140.facts", "@std"];
+    args.extend(["--fact", &height, "--fact", &right]);
+    args.extend_from_slice(rest);
+    run(&args)
+}
+
 /// `solve` on the sample rifle and load in standard air, with `rest`.
 fn std_solve(rest: &[&str]) -> Run {
-    let mut args = vec!["solve", "tikka.toml", "eldm-140.toml", "@std"];
+    let mut args = vec![
+        "solve",
+        "tikka.facts",
+        "eldm-140.facts",
+        "zero-100yd.facts",
+        "@std",
+    ];
     args.extend_from_slice(rest);
     run(&args)
 }
@@ -134,17 +167,19 @@ fn a_crossing_agrees_with_the_named_points() {
         "distance yd at energy 1000ft-lb",
     ])
     .ok();
-    let zeros = r.block("distance where height = 0 in: 2 solutions");
-    assert!(zeros[1].starts_with("rising") && zeros[2].starts_with("falling"));
+    let zeros = r.block("distance at height=0in ");
+    assert_eq!(zeros.len(), 2, "{}", r.out);
+    assert!(zeros[0].starts_with("distance at height=0in rising = "));
+    assert!(zeros[1].starts_with("distance at height=0in falling = "));
     let zeros = solutions(&zeros);
-    close(zeros[0], r.number("distance at the near zero"), 0.0);
-    close(zeros[1], r.number("distance at the far zero"), 0.0);
-    let deep = solutions(&r.block("distance where height = -20 in: 1 solution"));
-    close(deep[0], r.number("distance at falling to -20 in"), 0.0);
-    let mach = solutions(&r.block("distance where mach = 1.2: 1 solution"));
+    close(zeros[0], r.number("distance at near zero"), 0.0);
+    close(zeros[1], r.number("distance at far zero"), 0.0);
+    let deep = solutions(&r.block("distance at height=-20in falling"));
+    close(deep[0], r.number("distance at falling to -20in"), 0.0);
+    let mach = solutions(&r.block("distance at mach=1.2 falling"));
     close(mach[0], r.number("distance at mach 1.2"), 0.0);
-    let energy = solutions(&r.block("distance where energy = 1000 ft-lb: 1 solution"));
-    close(energy[0], r.number("distance at energy 1000 ft-lb"), 0.0);
+    let energy = solutions(&r.block("distance at energy=1000ft-lb falling"));
+    close(energy[0], r.number("distance at energy=1000ft-lb"), 0.0);
     // The hand conversion the issue describes: 1000 ft-lb is mach 1.606 here.
     close(energy[0], 694.0, 2.0);
 }
@@ -152,28 +187,31 @@ fn a_crossing_agrees_with_the_named_points() {
 #[test]
 fn every_crossing_is_reported_and_filters_pick_one() {
     // A 200 yd zero rises a little over 1 in above the line of sight.
-    let r = std_solve(&[
-        "--set",
-        "rifle.zero=200yd",
-        "--ask",
-        "distance yd where height=1in",
-        "--ask",
-        "distance yd where height=1in falling",
-        "--ask",
-        "distance yd where height=1in rising",
-        "--ask",
-        "distance yd where height=10in",
-    ])
+    let r = zeroed_solve(
+        "200yd",
+        &[
+            "--ask",
+            "distance yd where height=1in",
+            "--ask",
+            "distance yd where height=1in falling",
+            "--ask",
+            "distance yd where height=1in rising",
+            "--ask",
+            "distance yd where height=10in",
+        ],
+    )
     .ok();
-    let both = solutions(&r.block("distance where height = 1 in: 2 solutions"));
-    let falling = solutions(&r.block("distance where height = 1 in, falling: 1 solution"));
-    let rising = solutions(&r.block("distance where height = 1 in, rising: 1 solution"));
+    // Each answer is one line per solution, so the filtered asks repeat
+    // the lines of the one that is not.
+    let lines = r.block("distance at height=1in ");
+    assert_eq!(lines.len(), 4, "{}", r.out);
+    assert_eq!((lines[0], lines[1]), (lines[3], lines[2]));
+    let both = solutions(&lines[..2]);
     assert!(both[0] < both[1]);
-    assert_eq!((rising[0], falling[0]), (both[0], both[1]));
-    let never = r.block("distance where height = 10 in: no solutions");
+    let never = r.line("distance at height=10in");
     assert!(
-        never[1].contains("the height ran from -1.9 in"),
-        "{never:?}"
+        never.contains(" = none # the height ran from -1.9 in"),
+        "{never}"
     );
 }
 
@@ -188,16 +226,16 @@ fn no_solutions_says_what_the_measure_did() {
         "distance yd where height=-20in rising",
     ])
     .ok();
-    let energy = r.block("distance where energy = 5000 ft-lb: no solutions");
+    let energy = r.line("distance at energy=5000ft-lb");
     assert!(
-        energy[1].starts_with("the energy ran from 2283 ft-lb to"),
-        "{energy:?}"
+        energy.contains(" = none # the energy ran from 2283 ft-lb to"),
+        "{energy}"
     );
-    assert!(energy[1].contains("in 30 s of flight (settings.max_time)"));
-    let calm = r.block("distance where windage = 1 mil: no solutions");
-    assert!(calm[1].contains("stayed at 0.00 mil"), "{calm:?}");
-    let filtered = r.block("distance where height = -20 in, rising: no solutions");
-    assert!(filtered[1].contains("never rising"), "{filtered:?}");
+    assert!(energy.ends_with("in 30 s of flight (settings.max_time)"));
+    let calm = r.line("distance at windage=1mil");
+    assert!(calm.contains("stayed at 0.00 mil"), "{calm}");
+    let filtered = r.line("distance at height=-20in rising");
+    assert!(filtered.contains("never rising"), "{filtered}");
 }
 
 #[test]
@@ -215,47 +253,34 @@ fn other_measures_can_be_asked_where_a_condition_holds() {
         "mach at 1000yd",
     ])
     .ok();
-    assert_eq!(
-        solutions(&r.block("height where velocity = 1002 fps: 1 solution")).len(),
-        1
-    );
-    let t = solutions(&r.block("time where energy = 1500 ft-lb: 1 solution"))[0];
+    assert_eq!(solutions(&r.block("height at velocity=1002fps")).len(), 1);
+    let t = solutions(&r.block("time at energy=1500ft-lb"))[0];
     assert!((0.3..0.6).contains(&t), "{t}");
     // E = m v² / 2 with 140 gr: 1000 ft-lb is 1793 fps.
-    let v = solutions(&r.block("velocity where energy = 1000 ft-lb: 1 solution"))[0];
+    let v = solutions(&r.block("velocity at energy=1000ft-lb"))[0];
     close(v, 1793.5, 1.0);
-    let out_of_elevation = solutions(&r.block("distance where elevation = 30 mil, rising"))[0];
+    let out_of_elevation = solutions(&r.block("distance at elevation=30mil rising"))[0];
     assert!(out_of_elevation > 1500.0, "{out_of_elevation}");
-    // A Mach number now has an uncertainty.
-    // Its ± sits in the uncertainty column, as other answers' do.
-    let mach = r
-        .out
-        .lines()
-        .find(|l| l.contains("mach at 1000 yd"))
-        .unwrap();
-    assert!(
-        mach.contains("1.30") && mach.ends_with("±0.01"),
-        "{}",
-        r.out
-    );
+    // A Mach number has an uncertainty too.
+    assert_eq!(r.line("mach at 1000yd"), "mach at 1000yd = 1.30 +- 0.05");
 }
 
 #[test]
 fn questions_that_cannot_be_evaluated_are_errors() {
     run(&[
         "solve",
-        "tikka.toml",
+        "tikka.facts",
         "@std",
-        "--set",
-        "load.drag=G7",
-        "--set",
-        "load.bc=0.3",
-        "--set",
-        "load.velocity=2700fps",
+        "--fact",
+        "load.drag := G7",
+        "--fact",
+        "load.bc := 0.3",
+        "--fact",
+        "load.velocity := 2700fps",
         "--ask",
         "distance yd where energy=1000ft-lb",
     ])
-    .fails_with("needs load.mass");
+    .fails_with("depends on mass\nhint: mass: give load.mass");
     std_solve(&["--ask", "distance yd where speed=1000fps"]).fails_with("is not a condition");
     std_solve(&["--ask", "distance yd where energy"]).fails_with("give the value");
     std_solve(&["--ask", "distance yd where energy=1000"]).fails_with("no unit");
@@ -277,38 +302,42 @@ fn questions_that_cannot_be_evaluated_are_errors() {
 #[test]
 fn an_inverse_question_matches_free_and_observe() {
     let asked = std_solve(&["--ask", "wind.from_right mph where right=2in at 1000yd"]).ok();
-    let block = asked.block("wind.from_right where right = 2 in at 1000 yd: 1 solution");
-    assert!(block[1].contains("from the left"), "{block:?}");
+    // Pushed 2 in right, it comes from the left: a negative from_right.
+    let found = asked.asked("wind.from_right mph where right=2in at 1000yd");
+    assert!(found < 0.0, "{}", asked.out);
     let by_hand = std_solve(&[
-        "--free",
+        "--drop",
         "wind.from_right",
-        "--observe",
-        "right 2in+-0.001in at 1000yd",
+        "--fact",
+        "right at 1000yd = 2in+-0.001in",
     ])
     .ok();
-    close(solutions(&block)[0], by_hand.number("crosswind"), 0.05);
+    close(found, by_hand.number("wind.from_right"), 0.05);
 }
 
 #[test]
 fn an_inverse_question_for_elevation_moves_the_zero() {
     let asked = std_solve(&["--ask", "rifle.elevation mil where height=0in at 250yd"]).ok();
-    let moved = std_solve(&["--set", "rifle.zero=250yd", "--angle", "mil"]).ok();
-    let found =
-        solutions(&asked.block("rifle.elevation where height = 0 in at 250 yd: 1 solution"));
-    close(found[0], moved.number("elevation"), 0.01);
+    let moved = zeroed_solve("250yd", &["--angle", "mil"]).ok();
+    let found = asked.asked("rifle.elevation mil where height=0in at 250yd");
+    close(found, moved.number("rifle.elevation"), 0.01);
 }
 
 #[test]
-fn both_launch_angles_are_found_when_the_flight_is_long_enough() {
+fn an_inverse_question_finds_the_low_launch_angle() {
+    // One search from the current aim finds the low arc; the high one needs
+    // searches from other starting points (issue 45).
     let r = std_solve(&[
-        "--set",
-        "settings.max_time=300s",
+        "--fact",
+        "settings.max_time := 300s",
+        "--fact",
+        "load.bc := 0.315+-0",
         "--ask",
         "rifle.elevation deg where height=0in at 600yd",
     ])
     .ok();
-    let angles = solutions(&r.block("rifle.elevation where height = 0 in at 600 yd: 2 solutions"));
-    assert!(angles[0] < 1.0 && angles[1] > 45.0, "{angles:?}");
+    let angle = r.asked("rifle.elevation deg where height=0in at 600yd");
+    assert!(angle > 0.0 && angle < 1.0, "{}", r.out);
 }
 
 #[test]
@@ -318,15 +347,16 @@ fn inverse_questions_agree_with_the_recipes() {
     let fitted = run(&[
         "fit",
         "bc",
-        "tikka.toml",
-        "eldm-140.toml",
+        "tikka.facts",
+        "eldm-140.facts",
+        "zero-100yd.facts",
         "@std",
-        "--observe",
-        "distance 1290yd+-0.1yd at subsonic",
+        "--fact",
+        "distance at subsonic = 1290yd+-0.1yd",
     ])
     .ok();
-    let bc = solutions(&asked.block("load.bc where distance = 1290 yd at mach 1: 1 solution"))[0];
-    close(bc, fitted.number("fitted       BC"), 0.001);
+    let bc = asked.asked("load.bc where distance=1290yd at subsonic");
+    close(bc, fitted.number("load.bc"), 0.001);
 
     // The muzzle velocity to stay supersonic to 1000 yd, asked two ways.
     let r = std_solve(&[
@@ -338,33 +368,40 @@ fn inverse_questions_agree_with_the_recipes() {
         "load.velocity fps where energy=1500ft-lb at 500yd",
     ])
     .ok();
-    let a = solutions(&r.block("load.velocity where distance = 1000 yd at mach 1.2"))[0];
-    let b = solutions(&r.block("load.velocity where mach = 1.2 at 1000 yd"))[0];
+    let a = r.asked("load.velocity fps where distance=1000yd at transonic");
+    let b = r.asked("load.velocity fps where mach=1.2 at 1000yd");
     close(a, b, 2.0);
-    assert!(solutions(&r.block("load.velocity where energy = 1500 ft-lb at 500 yd"))[0] > 2710.0);
+    assert!(r.asked("load.velocity fps where energy=1500ft-lb at 500yd") > 2710.0);
 }
 
 #[test]
-fn an_inverse_question_reports_weak_and_empty_answers() {
+fn an_inverse_question_reports_wide_and_unmet_answers() {
     let r = std_solve(&[
-        "--set",
-        "wind.from_right=5mph",
+        "--fact",
+        "wind.from_right := 5mph",
         "--ask",
         "load.velocity fps where right=-20in at 1000yd",
-        "--ask",
-        "load.velocity fps where right=2in at 1000yd",
         "--ask",
         "weather.temperature F where velocity=1700fps at 800yd",
     ])
     .ok();
-    let weak = r.block("load.velocity where right = -20 in at 1000 yd: 1 solution");
-    assert!(weak[1].contains("weak"), "{weak:?}");
-    let none = r.block("load.velocity where right = 2 in at 1000 yd: no solutions");
+    let ask = "load.velocity fps where right=-20in at 1000yd";
+    assert!(r.asked(ask) > 0.0);
+    let wide = r.out.lines().find(|l| l.ends_with(ask)).unwrap();
+    assert!(sigma(wide) > 100.0, "{wide}");
+    let warm = "weather.temperature F where velocity=1700fps at 800yd";
+    let warm = r.out.lines().find(|l| l.ends_with(warm)).unwrap();
     assert!(
-        none[1].contains("the distance right at 1000 yd stayed between"),
-        "{none:?}"
+        warm.starts_with("ask2: weather.temperature = ") && warm.contains("F +- "),
+        "{warm}"
     );
-    assert!(none.iter().any(|l| l.starts_with("searched load.velocity")));
-    let warm = r.block("weather.temperature where velocity = 1700 fps at 800 yd: 1 solution");
-    assert!(warm[1].contains("°F"), "{warm:?}");
+    // No velocity puts the bullet 2 in right against this wind: the
+    // condition is a fact that cannot be met.
+    std_solve(&[
+        "--fact",
+        "wind.from_right := 5mph",
+        "--ask",
+        "load.velocity fps where right=2in at 1000yd",
+    ])
+    .fails_with("unmet: \"load.velocity fps where right=2in at 1000yd\" (--ask)");
 }

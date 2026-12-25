@@ -27,7 +27,7 @@ Most calculators run one way, from inputs to a drop table, with special-purpose 
 
 **Why a problem needs several shots.** A rifle zeroed at 30 °C and fired at -5 °C is two shots: they share the BC, sight height and bore-to-sight angle, but not the weather. The same structure lets data from several range days be fitted together.
 
-**A zero is only a constraint.** "Zeroed at 100 yd" means launch elevation is unknown and the bullet's height relative to the line of sight is 0 at 100 yd.
+**A zero is only a constraint.** "Zeroed at 100 yd" means launch elevation is unknown and the bullet's height relative to the line of sight is 0 at 100 yd. It belongs to a rifle with one load, so it is a fact like any other observation, not a property of the rifle.
 
 ## 3. Use cases
 
@@ -50,10 +50,10 @@ U8 is an optimisation rather than an equation, so it is a *should*.
 
 ### 4.1 Problem definition
 
-- **F1** Must let any registry quantity be *fixed*, *unknown* (optional guess and bounds) or *derived*.
+- **F1** Must describe a problem as a list of facts, each saying that an input, a function of inputs (such as the wind from one direction, or the sea-level pressure) or a measure at a point of the trajectory has a value, with a 1σ uncertainty (zero for exact). An input no exact fact fixes is unknown; its valid range bounds the search.
 - **F2** Must accept equivalent descriptions of the same thing and derive the rest. Examples: air density directly, or from pressure, temperature and humidity; BC, or mass, diameter and form factor.
-- **F3** Must accept observations at a distance, a time, or an event (apex, ground impact, Mach crossing), of: height, drop angle, windage, velocity, time of flight, energy.
-- **F4** Must allow an uncertainty (1 σ) on any constraint. Without one, a known quantity is exact, and observations use a documented default for their type.
+- **F3** Must accept facts about the trajectory at a distance, a time, or an event (apex, ground impact, Mach crossing), of: height, drop angle, windage, velocity, time of flight, energy.
+- **F4** Must allow an uncertainty (1 σ) on any fact. An application may fill in a documented typical uncertainty where the user gives none; the core always has one.
 - **F5** Must support several shots with shared and per-shot quantities.
 - **F6** Must not silently fill in missing inputs. Any default used (e.g. standard atmosphere) is reported in the solution.
 - **F7** Must distinguish *station pressure* from *sea-level-corrected pressure* in the API. Mixing them up is a common and large user error.
@@ -62,15 +62,13 @@ The registry is fixed at build time. User-defined quantities and equations are o
 
 ### 4.2 Solving
 
-- **F10** Must classify every problem by the independent information in the data, **not by counting equations**:
+- **F10** Must tell what the facts determine by the independent information in them, **not by counting equations**. Every answer carries its 1σ, which is infinite where it depends on a combination of unknowns the facts leave free. Free unknowns that no answer depends on are no failure. A run fails in only three ways:
 
-| Status | Meaning | Behaviour |
+| Failure | Meaning | Exit status |
 |---|---|---|
-| Determined | Data fixes all unknowns | Solve |
-| Overdetermined | More data than unknowns | Weighted least-squares fit, report residuals |
-| Weakly determined | Solvable, but uncertainty is large | Solve **and warn** |
-| Underdetermined | Some combination is free | Report which quantities are free; allow sweeps |
-| No solution found | The closest fit misses the data | Fail, and report every constraint it misses |
+| unreadable | An input can't be turned into a fact or question | 2 |
+| unmet | The closest fit found misses some facts | 1, listing every fact it misses |
+| free | An answer depends on something the facts leave free | 1, listing each such answer and what would fix it |
 
 - **F11** Must report uncertainty for each solved quantity, and the correlation between them.
 - **F12** Must handle multiple solutions (low/high arc, near/far zero) through an explicit choice, never an arbitrary one.
@@ -187,8 +185,8 @@ Q1 measures numerical accuracy only. Real-world accuracy is limited by the input
 
 1. **Forward model** *(built; Q1 met, Q2 not yet checked)*: point mass, G1/G7, atmosphere, wind, queries. Validated against Q1 and Q2.
 2. **Constraint solver** *(built; Q3 and Q4 met in tests)*: single shot, uncertainty, status classification (U1-U7).
-3. **CLI** *(built)*: problem files in, tables and CSV out. The first real test of the API.
-4. **Sweeps and multi-shot problems** (U9, U10).
+3. **CLI** *(built)*: problem files in, tables and CSV out. The first real test of the API. Output is now one fact per line (`SUBJECT = VALUE +- σ`), the form input will take, and CSV is gone.
+4. **Sweeps and multi-shot problems** (U9, U10). *Multi-shot built: up to 4 shots that share every input except those they change; `zero --move`, `mpbr` and inverse questions are second shots.*
 5. **C interface and embedded proof**: run on a real microcontroller, measured against Q6 and Q7.
 6. **Applications**, secondary effects, further models.
 
