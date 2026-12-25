@@ -452,12 +452,6 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, Failure> {
     }
     solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
-        match run.spec.given.get(&Key::Zero) {
-            Some(z) if !run.spec.drop_zero_height => {
-                out += &format!("Zeroed at {} ({})\n", z.text, z.source);
-            }
-            _ => out += "As given\n",
-        }
         out += &crossing_text(system, &run.answers[..4]);
         if let Some(d) = &moved {
             let (ask, answer) = &run.answers[4];
@@ -622,13 +616,6 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<String, Failure> {
     };
     if recipe.explain {
         return Ok(explain(inputs, &plan));
-    }
-    if spec.observations.is_empty() {
-        return Err(format!(
-            "fitting {} needs observations\n  give drops, velocities or times in [[observe]] blocks",
-            key.path()
-        )
-        .into());
     }
     let quantity = match key {
         Key::Bc => Quantity::BallisticCoefficientKgM2,

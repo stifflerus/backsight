@@ -74,7 +74,6 @@ impl Given {
 pub struct Label {
     pub observed: Observed,
     pub at: At,
-    pub zero: bool,
     /// No uncertainty was given, so the fact has the typical one.
     pub default_sigma: bool,
     /// The fact as the user wrote it.
@@ -122,7 +121,7 @@ pub fn default_sigma(key: Key, si: f64) -> f64 {
         Key::StationPressure | Key::SeaLevelPressure => 100.0,
         Key::Humidity => 0.1,
         Key::Altitude => 10.0,
-        Key::Zero | Key::Drag | Key::Step | Key::MaxTime => 0.0,
+        Key::Drag | Key::Step | Key::MaxTime => 0.0,
     }
 }
 
@@ -331,7 +330,7 @@ pub fn limits(key: Key) -> Option<(f64, f64, bool)> {
         Key::Altitude => Some((-1_000.0, 11_000.0, true)),
         Key::Step => Some((0.01, 50.0, true)),
         Key::MaxTime => Some((0.0, 300.0, false)),
-        Key::Zero | Key::Mass => Some((0.0, f64::INFINITY, false)),
+        Key::Mass => Some((0.0, f64::INFINITY, false)),
         Key::Drag | Key::WindFrom => None,
     }
 }
@@ -415,8 +414,7 @@ fn check_observations(spec: &Spec, count: usize) -> Result<(), String> {
     }
     if count > MAX_OBSERVATIONS {
         return Err(format!(
-            "{count} observations, more than the limit of {MAX_OBSERVATIONS} \
-             (a zero counts as two: height and windage)"
+            "{count} observations, more than the limit of {MAX_OBSERVATIONS}"
         ));
     }
     Ok(())
@@ -500,26 +498,6 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
 
     let mut observations: Vec<Fact<f64>> = Vec::new();
     let mut labels = Vec::new();
-    if let Some(zero) = spec.given.get(&Key::Zero) {
-        let d = zero.number().si;
-        for (measure, observed, dropped) in [
-            (Measure::HeightM, Observed::Height, spec.drop_zero_height),
-            (Measure::WindageM, Observed::Right, spec.drop_zero_windage),
-        ] {
-            if dropped {
-                continue;
-            }
-            observations.push(Fact::measure(Event::distance(d), measure, 0.0));
-            labels.push(Label {
-                observed,
-                at: At::DistanceM(d, crate::units::unit_of(&zero.text).unwrap_or("m")),
-                zero: true,
-                default_sigma: true,
-                text: format!("{} = \"{}\"", Key::Zero.path(), zero.text),
-                source: zero.source.clone(),
-            });
-        }
-    }
     for o in &spec.observations {
         let mut obs = Fact::measure(event(o.at), measure(o.observed), o.value.si).in_shot(o.shot);
         if let Some(sigma) = o.value.sigma {
@@ -529,7 +507,6 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         labels.push(Label {
             observed: o.observed,
             at: o.at,
-            zero: false,
             default_sigma: o.value.sigma.is_none(),
             text: format!("\"{}\"", o.text),
             source: o.source.clone(),
@@ -683,8 +660,6 @@ mod tests {
         assert!(e.contains("from -99.67 F to 152.33 F"), "{e}");
         let e = set(&["settings.max_time=0s"]).unwrap_err();
         assert!(e.contains("above 0 s and at most 300 s"), "{e}");
-        let e = set(&["rifle.zero=-100yd"]).unwrap_err();
-        assert!(e.ends_with("it must be above 0 yd"), "{e}");
         let e = set(&["settings.step=1km"]).unwrap_err();
         assert!(e.contains("from 0.00001 km to 0.05 km"), "{e}");
         let e = set(&["weather.humidity=150%"]).unwrap_err();

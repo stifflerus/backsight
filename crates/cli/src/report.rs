@@ -216,40 +216,31 @@ pub fn describe_condition(c: crate::input::Condition, between: &str) -> String {
 
 pub fn describe_label(l: &Label) -> String {
     let at = describe_at(l.at);
-    let what = if l.zero {
-        format!(
-            "zero ({})",
-            if l.observed == Observed::Height {
-                "height"
-            } else {
-                "windage"
-            }
-        )
-    } else {
-        l.observed.name().to_string()
-    };
-    format!("{what} at {at} ({})", l.source)
+    format!("{} at {at} ({})", l.observed.name(), l.source)
 }
 
 /// One line per constraint: what it is.
-/// Whether the zero, as used, fixes `q` once the rest is known: its height
-/// fixes the elevation and its windage the azimuth.
-fn set_by_zero(q: Quantity, spec: &Spec) -> bool {
-    spec.given.contains_key(&Key::Zero)
-        && match q {
-            Quantity::ElevationRad => !spec.drop_zero_height,
-            Quantity::AzimuthRad => !spec.drop_zero_windage,
-            _ => false,
-        }
+/// Whether the observations of the first shot fix the aim `q` once the
+/// rest is known: a height or elevation fixes the elevation, and a position
+/// right or a windage the azimuth.
+fn set_by_observations(q: Quantity, spec: &Spec) -> bool {
+    let measures: &[Observed] = match q {
+        Quantity::ElevationRad => &[Observed::Height, Observed::Elevation],
+        Quantity::AzimuthRad => &[Observed::Right, Observed::Windage],
+        _ => return false,
+    };
+    spec.observations
+        .iter()
+        .any(|o| o.shot == 0 && measures.contains(&o.observed))
 }
 
 fn hint(q: Quantity, spec: &Spec) -> &'static str {
     match q {
-        _ if set_by_zero(q, spec) => "set by the zero, once the rest is known",
+        _ if set_by_observations(q, spec) => "set by the observations, once the rest is known",
         Quantity::MuzzleVelocityMps => "give load.velocity, or observe a velocity",
         Quantity::BallisticCoefficientKgM2 => "give load.bc, or observe at more distances",
-        Quantity::ElevationRad => "give rifle.zero, or observe drops",
-        Quantity::AzimuthRad => "give rifle.zero, or observe windage",
+        Quantity::ElevationRad => "observe a zero, or drops",
+        Quantity::AzimuthRad => "observe a zero, or windage",
         Quantity::SightHeightM => "give rifle.sight_height",
         Quantity::LookAngleRad => "give shot.look_angle, or use @level",
         Quantity::CrosswindMps | Quantity::TailwindMps => {
@@ -338,20 +329,9 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         );
         first = false;
     };
-    for key in [Key::Drag, Key::Zero, Key::Step, Key::MaxTime] {
+    for key in [Key::Drag, Key::Step, Key::MaxTime] {
         if let Some(e) = spec.given.get(&key) {
-            let part = match (key, spec.drop_zero_height, spec.drop_zero_windage) {
-                (Key::Zero, true, true) => continue,
-                (Key::Zero, true, false) => ", windage only",
-                (Key::Zero, false, true) => ", height only",
-                _ => "",
-            };
-            given(format!(
-                "{} \"{}\" ({}{part})",
-                key.path(),
-                e.text,
-                e.source
-            ));
+            given(format!("{} \"{}\" ({})", key.path(), e.text, e.source));
         }
     }
     for g in &built.given {
@@ -383,14 +363,9 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
     let priors = unknowns.len() - open.len();
     let _ = writeln!(
         out,
-        "Constraints  {} ({} observed{}, {} prior{})",
+        "Constraints  {} ({} observed, {} prior{})",
         a.constraints,
         built.observations().len(),
-        if built.labels.iter().any(|l| l.zero) {
-            " including the zero"
-        } else {
-            ""
-        },
         priors,
         if priors == 1 { "" } else { "s" }
     );

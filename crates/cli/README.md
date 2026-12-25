@@ -3,7 +3,7 @@
 Describe a shot by what you know, in one or more files, and let the solver work out the rest.
 
 ```bash
-cargo run --release -p backsight-cli -- table samples/tikka.toml samples/eldm-140.toml @std
+cargo run --release -p backsight-cli -- table samples/tikka.toml samples/eldm-140.toml samples/zero-100yd.toml @std
 ```
 
 The examples below are run from [`samples/`](samples), using its files.
@@ -36,7 +36,7 @@ Options for every command but `presets`:
 |---|---|
 | `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
 | `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind, and `--free weather` the temperature, pressure and humidity. |
-| `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
+| `--drop KEY` | Remove a given value, e.g. `--drop rifle.elevation`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. Prefix it with a shot's name to make it in that shot: `--observe "moved: height 0in at 200yd"`. |
 | `--shot "NAME changes KEY..."` | Add a shot that shares everything with the first except the inputs it changes. See [Shots](#shots). |
 | `--units imperial\|metric` | Units for results (default imperial). |
@@ -85,7 +85,7 @@ CONDITION:  MEASURE=VALUE [rising|falling]   (spaces around = are optional)
 `MEASURE where CONDITION` is answered with every solution: none, one or several, and the answer says how many. When there are none, it says what the measure did instead:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @std --ask "distance yd where energy=1000ft-lb" --ask "distance yd where energy=5000ft-lb"
+backsight solve tikka.toml eldm-140.toml zero-100yd.toml @std --ask "distance yd where energy=1000ft-lb" --ask "distance yd where energy=5000ft-lb"
 ```
 
 ```
@@ -105,7 +105,7 @@ A shot is everything that happens with one set of inputs. There is one unless yo
 `zero --move`, `mpbr` and inverse questions are all second shots. This is `zero --move 200yd`:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @std --shot "moved changes rifle.elevation rifle.azimuth" --observe "moved: height 0in+-0 at 200yd" --observe "moved: right 0in+-0 at 200yd" --ask "moved: distance yd at far zero"
+backsight solve tikka.toml eldm-140.toml zero-100yd.toml @std --shot "moved changes rifle.elevation rifle.azimuth" --observe "moved: height 0in+-0 at 200yd" --observe "moved: right 0in+-0 at 200yd" --ask "moved: distance yd at far zero"
 ```
 
 Up to 3 shots can be added, and between them they can change up to 9 inputs. A question about an input counts as a shot.
@@ -115,41 +115,40 @@ Up to 3 shots can be added, and between them they can change up to 9 inputs. A q
 What is still missing?
 
 ```bash
-backsight check tikka.toml eldm-140.toml @level
+backsight check tikka.toml eldm-140.toml zero-100yd.toml @level
 ```
 
 A dope card for standard air:
 
 ```bash
-backsight table tikka.toml eldm-140.toml @std
+backsight table tikka.toml eldm-140.toml zero-100yd.toml @std
 ```
 
 What to dial at 650 yd, with today's temperature instead of the preset's:
 
 ```bash
-backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
+backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 650yd --set weather.temperature=28F
 ```
 
 Angles are in moa with imperial units and mil with metric; for a mil scope with yards, add `--angle mil`:
 
 ```bash
-backsight dope tikka.toml eldm-140.toml @std --at 650yd --angle mil
+backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 650yd --angle mil
 ```
 
 Repeat `--at` for a block per distance, in the order given:
 
 ```bash
-backsight dope tikka.toml eldm-140.toml @std --at 300yd --at 600yd
+backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 300yd --at 600yd
 ```
 
 Where the 100 yd zero crosses the line of sight, and what a 200 yd zero would do:
 
 ```bash
-backsight zero tikka.toml eldm-140.toml @std --move 200yd
+backsight zero tikka.toml eldm-140.toml zero-100yd.toml @std --move 200yd
 ```
 
 ```
-Zeroed at 100 yd (tikka.toml:4)
   near zero       75 yd        may not exist; see below
   far zero       100 yd  ±56
   highest point   88 yd  ±7    0.04 in above the line of sight
@@ -167,7 +166,7 @@ Moved to 200 yd: dial up 1.6 moa  ±0.3   (0.47 mil)
 Maximum point-blank range for an 8 in vital zone:
 
 ```bash
-backsight mpbr tikka.toml eldm-140.toml @std --vital 8in
+backsight mpbr tikka.toml eldm-140.toml zero-100yd.toml @std --vital 8in
 ```
 
 ```
@@ -184,29 +183,37 @@ Most ranges are 100 yd, so `at 100 yd` says how high above the point of aim to p
 The same with `solve`, as `--explain` prints it. The MPBR zero is a second shot with its own elevation, aimed so that the bullet is 4 in up at the highest point. The first shot keeps the 100 yd zero and everything else it knows:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @std --shot "mpbr changes rifle.elevation" --observe "mpbr: height 4in+-0.004in at highest" --ask "mpbr: distance yd at far zero" --ask "mpbr: distance yd at near zero" --ask "mpbr: distance yd at highest" --ask "mpbr: distance yd at falling to -4in" --ask "mpbr: height in at 100yd"
+backsight solve tikka.toml eldm-140.toml zero-100yd.toml @std --shot "mpbr changes rifle.elevation" --observe "mpbr: height 4in+-0.004in at highest" --ask "mpbr: distance yd at far zero" --ask "mpbr: distance yd at near zero" --ask "mpbr: distance yd at highest" --ask "mpbr: distance yd at falling to -4in" --ask "mpbr: height in at 100yd"
 ```
 
 Fit the BC to a day's drops, keeping the published value in the load file:
 
 ```bash
-backsight fit bc tikka.toml eldm-140.toml range-day.toml @level --set wind.head=0mph
+backsight fit bc tikka.toml eldm-140.toml zero-100yd.toml range-day.toml @level --set wind.head=0mph
 ```
 
 Fit it instead to where the bullet was seen to go subsonic:
 
 ```bash
-backsight fit bc tikka.toml eldm-140.toml @std --observe "distance 1290yd+-20yd at subsonic"
+backsight fit bc tikka.toml eldm-140.toml zero-100yd.toml @std --observe "distance 1290yd+-20yd at subsonic"
 ```
 
 ## Files
 
 TOML, one table per subject. Every value is a string with its unit.
 
+A zero is not part of the rifle: it belongs to a rifle with one load, in one kind of weather. It is two observations, the bullet on the point of aim in height and windage, so it goes in a file of its own that you pass with the rifle and load, like `samples/zero-100yd.toml`:
+
+```toml
+[[observe]]
+at     = "100yd"
+height = "0in"
+right  = "0in"
+```
+
 ```toml
 [rifle]
 sight_height = "1.9in"
-zero         = "100yd"   # on target in height and windage: fixes elevation and azimuth
 elevation    = "2.1mil"  # bore above line of sight; rarely given
 azimuth      = "0mil"    # bore right of line of sight; rarely given
 
@@ -270,7 +277,7 @@ A value without one gets a default that is typical of how it is measured, and th
 | A height or windage observed at a distance | 0.1 mil times the distance, at least 1 mm (1 cm elsewhere) |
 | A velocity, time, distance, energy or mach observed | 1 m/s, 1 ms, 1 m, 1 %, 0.01 |
 
-So an answer carries the uncertainty of everything given, and a value you give is fixed only if you write `+-0`. `rifle.zero` is the exception: it is a place, not a value, and its height and windage there get the defaults for heights.
+So an answer carries the uncertainty of everything given, and a value you give is fixed only if you write `+-0`.
 
 ### Merging
 

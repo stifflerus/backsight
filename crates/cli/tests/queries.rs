@@ -108,9 +108,26 @@ fn run(args: &[&str]) -> Run {
     }
 }
 
+/// `solve` on the sample rifle and load in standard air, zeroed at `at`,
+/// with `rest`.
+fn zeroed_solve(at: &str, rest: &[&str]) -> Run {
+    let height = format!("height 0in at {at}");
+    let right = format!("right 0in at {at}");
+    let mut args = vec!["solve", "tikka.toml", "eldm-140.toml", "@std"];
+    args.extend(["--observe", &height, "--observe", &right]);
+    args.extend_from_slice(rest);
+    run(&args)
+}
+
 /// `solve` on the sample rifle and load in standard air, with `rest`.
 fn std_solve(rest: &[&str]) -> Run {
-    let mut args = vec!["solve", "tikka.toml", "eldm-140.toml", "@std"];
+    let mut args = vec![
+        "solve",
+        "tikka.toml",
+        "eldm-140.toml",
+        "zero-100yd.toml",
+        "@std",
+    ];
     args.extend_from_slice(rest);
     run(&args)
 }
@@ -160,18 +177,19 @@ fn a_crossing_agrees_with_the_named_points() {
 #[test]
 fn every_crossing_is_reported_and_filters_pick_one() {
     // A 200 yd zero rises a little over 1 in above the line of sight.
-    let r = std_solve(&[
-        "--set",
-        "rifle.zero=200yd",
-        "--ask",
-        "distance yd where height=1in",
-        "--ask",
-        "distance yd where height=1in falling",
-        "--ask",
-        "distance yd where height=1in rising",
-        "--ask",
-        "distance yd where height=10in",
-    ])
+    let r = zeroed_solve(
+        "200yd",
+        &[
+            "--ask",
+            "distance yd where height=1in",
+            "--ask",
+            "distance yd where height=1in falling",
+            "--ask",
+            "distance yd where height=1in rising",
+            "--ask",
+            "distance yd where height=10in",
+        ],
+    )
     .ok();
     let both = solutions(&r.block("distance where height = 1 in: 2 solutions"));
     let falling = solutions(&r.block("distance where height = 1 in, falling: 1 solution"));
@@ -304,7 +322,7 @@ fn an_inverse_question_matches_free_and_observe() {
 #[test]
 fn an_inverse_question_for_elevation_moves_the_zero() {
     let asked = std_solve(&["--ask", "rifle.elevation mil where height=0in at 250yd"]).ok();
-    let moved = std_solve(&["--set", "rifle.zero=250yd", "--angle", "mil"]).ok();
+    let moved = zeroed_solve("250yd", &["--angle", "mil"]).ok();
     let found = asked.number("rifle.elevation where height = 0 in at 250 yd");
     close(found, moved.number("elevation"), 0.01);
 }
@@ -335,6 +353,7 @@ fn inverse_questions_agree_with_the_recipes() {
         "bc",
         "tikka.toml",
         "eldm-140.toml",
+        "zero-100yd.toml",
         "@std",
         "--observe",
         "distance 1290yd+-0.1yd at subsonic",

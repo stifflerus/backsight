@@ -44,6 +44,7 @@ impl Run {
 
 const TIKKA: &str = include_str!("../samples/tikka.toml");
 const ELDM: &str = include_str!("../samples/eldm-140.toml");
+const ZERO: &str = include_str!("../samples/zero-100yd.toml");
 
 /// A fresh directory with the sample rifle and load, plus `files`.
 fn dir(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
@@ -52,6 +53,7 @@ fn dir(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("tikka.toml"), TIKKA).unwrap();
     std::fs::write(d.join("eldm-140.toml"), ELDM).unwrap();
+    std::fs::write(d.join("zero-100yd.toml"), ZERO).unwrap();
     for (name, bytes) in files {
         std::fs::write(d.join(name), bytes).unwrap();
     }
@@ -71,12 +73,33 @@ fn run_in(d: &Path, args: &[&str]) -> Run {
     }
 }
 
-/// Runs `command` (one or more words) on the sample rifle and load with
-/// @std, then `rest`.
+/// Runs `command` (one or more words) on the sample rifle and load, zeroed
+/// at 100 yd, with @std, then `rest`.
 fn std_run(test: &str, command: &str, rest: &[&str]) -> Run {
     let d = dir(test, &[]);
     let mut args: Vec<&str> = command.split(' ').collect();
+    args.extend(["tikka.toml", "eldm-140.toml", "zero-100yd.toml", "@std"]);
+    args.extend_from_slice(rest);
+    run_in(&d, &args)
+}
+
+/// The same, with no zero: only `rest` says where the bullet went.
+fn bare_run(test: &str, command: &str, rest: &[&str]) -> Run {
+    let d = dir(test, &[]);
+    let mut args: Vec<&str> = command.split(' ').collect();
     args.extend(["tikka.toml", "eldm-140.toml", "@std"]);
+    args.extend_from_slice(rest);
+    run_in(&d, &args)
+}
+
+/// The same, zeroed at `at` instead.
+fn zeroed_run(test: &str, command: &str, at: &str, rest: &[&str]) -> Run {
+    let d = dir(test, &[]);
+    let height = format!("height 0in at {at}");
+    let right = format!("right 0in at {at}");
+    let mut args: Vec<&str> = command.split(' ').collect();
+    args.extend(["tikka.toml", "eldm-140.toml", "@std"]);
+    args.extend(["--observe", &height, "--observe", &right]);
     args.extend_from_slice(rest);
     run_in(&d, &args)
 }
@@ -194,7 +217,6 @@ fn physically_impossible_values_are_refused() {
         "settings.max_time=0s",
         "shot.look_angle=400deg",
         "rifle.sight_height=10ft",
-        "rifle.zero=-100yd",
     ] {
         let r = std_run("impossible", "solve", &["--set", set]);
         assert!(!r.ok, "{set} was accepted:\n{}", r.out);
@@ -301,7 +323,17 @@ fn malformed_ranges_are_refused() {
 fn names_and_words_ignore_case() {
     std_run("case", "check", &[]).ok();
     let d = dir("case", &[]);
-    run_in(&d, &["check", "tikka.toml", "eldm-140.toml", "@STD"]).ok();
+    run_in(
+        &d,
+        &[
+            "check",
+            "tikka.toml",
+            "eldm-140.toml",
+            "zero-100yd.toml",
+            "@STD",
+        ],
+    )
+    .ok();
     std_run("case", "solve", &["--ask", "DISTANCE YD AT FAR ZERO"])
         .ok()
         .line("distance at the far zero", "yd");
@@ -347,7 +379,13 @@ fn output_cut_short_exits_quietly() {
     // write fails as it would after `| head -3` has read its lines.
     let d = dir("broken-pipe", &[]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_backsight"))
-        .args(["table", "tikka.toml", "eldm-140.toml", "@std"])
+        .args([
+            "table",
+            "tikka.toml",
+            "eldm-140.toml",
+            "zero-100yd.toml",
+            "@std",
+        ])
         .current_dir(&d)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -746,24 +784,24 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
     .fails_with(limit)
     .fails_with(hint);
     // Nothing here needs a zero.
-    std_run(
+    bare_run(
         "unmet-rise",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
+            "--observe",
+            "right 0in at 100yd",
             "--observe",
             "distance 600yd at rising to 20ft",
         ],
     )
     .fails_with("\nunmet: \"distance 600yd at rising to 20ft\" (--observe): height: highest ");
     // As the hint says, another start can find it: about 0.9 degrees.
-    std_run(
+    bare_run(
         "unmet-rise",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
+            "--observe",
+            "right 0in at 100yd",
             "--observe",
             "distance 600yd at rising to 20ft",
             "--set",
@@ -772,13 +810,12 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
     )
     .ok()
     .line("elevation", "55.7 moa");
-    // Every one is listed, and the two halves of a zero only once.
-    let r = std_run(
+    // Every one is listed: both halves of the zero, and the rest.
+    let r = zeroed_run(
         "unmet-all",
         "solve",
+        "10000yd",
         &[
-            "--set",
-            "rifle.zero=10000yd",
             "--observe",
             "height -5yd at 40s",
             "--observe",
@@ -787,15 +824,16 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
             "velocity 2000fps at 300yd",
         ],
     )
-    .fails_with("\nunmet: rifle.zero = \"10000yd\" (--set): distance: farthest 60")
+    .fails_with("\nunmet: \"height 0in at 10000yd\" (--observe): distance: farthest 60")
+    .fails_with("\nunmet: \"right 0in at 10000yd\" (--observe): distance: farthest 60")
     .fails_with("\nunmet: \"height -5yd at 40s\" (--observe): time: followed for 30 s")
     .fails_with(
         "\nunmet: \"time 1s at energy=9000ft-lb\" (--observe): energy: from 2283 ft-lb down",
     );
-    assert_eq!(r.err.matches("rifle.zero").count(), 1, "{}", r.err);
+    assert_eq!(r.err.matches("at 10000yd").count(), 2, "{}", r.err);
     assert!(!r.err.contains("300yd"), "{}", r.err);
     // check says the same.
-    std_run("unmet-check", "check", &["--set", "rifle.zero=10000yd"])
+    zeroed_run("unmet-check", "check", "10000yd", &[])
         .fails_with(first)
         .fails_with("distance: farthest 60");
 }
@@ -812,14 +850,15 @@ fn a_distance_not_reached_gives_the_farthest_point_not_the_last() {
                 "zero",
                 "tikka.toml",
                 "eldm-140.toml",
+                "zero-100yd.toml",
                 "@level",
                 "@icao",
                 "--set",
                 "wind.from_right=0mph",
                 "--set",
                 "wind.head=20mph",
-                "--set",
-                "rifle.zero=10000yd",
+                "--observe",
+                "height 0in at 10000yd",
                 "--set",
                 time,
             ],
@@ -840,7 +879,7 @@ fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
     )
     .fails_with("error: unmet\n")
     .fails_with("\nstopped: no small change fits any better\n")
-    .fails_with("\nunmet: rifle.zero = \"100yd\" (tikka.toml:4): height: ")
+    .fails_with("\nunmet: \"height 0in at 100yd\" (zero-100yd.toml:5): height: ")
     .fails_with("\nunmet: \"elevation -5mil at 600yd\" (--observe): elevation: ")
     .fails_with("\nunmet: muzzle velocity \"2710fps+-15\" (eldm-140.toml:6): muzzle velocity: ");
 }
@@ -857,7 +896,8 @@ fn a_bullet_that_starts_slow_never_slows_through_mach_1() {
 #[test]
 fn malformed_observations_are_refused() {
     std_run("bad-obs", "solve", &["--observe", "elevation 1mil at 0yd"]).fails_with("muzzle");
-    std_run("bad-obs", "fit bc", &[]).fails_with("needs observations");
+    // The zero alone cannot fix a BC as well as the aim.
+    std_run("bad-obs", "fit bc", &[]).fails_with("free: the fitted BC: depends on BC");
     std_run(
         "bad-obs",
         "fit bc",
@@ -907,8 +947,8 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
     // usual flat start they do not fit, and that must not be put down to the
     // facts alone; from a steep one they do.
     let facts = [
-        "--drop",
-        "rifle.zero.height",
+        "--observe",
+        "right 0in at 100yd",
         "--set",
         "load.velocity=2710fps",
         "--set",
@@ -918,12 +958,12 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
         "--observe",
         "time 57.0s+-1s at 600yd",
     ];
-    std_run("lobbed", "solve", &facts)
+    bare_run("lobbed", "solve", &facts)
         .fails_with("\nunmet: \"time 57.0s+-1s at 600yd\" (--observe): time: ")
         .fails_with(", not 57.000 s (")
         .fails_with("hint: try another starting value");
     let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
-    std_run("lobbed", "solve", &steep)
+    bare_run("lobbed", "solve", &steep)
         .ok()
         .line("8 facts, 6 unknowns", "");
 }
@@ -962,12 +1002,12 @@ fn observations_at_events() {
         ],
     )
     .ok();
-    std_run(
+    bare_run(
         "at-events",
         "solve",
         &[
-            "--drop",
-            "rifle.zero.height",
+            "--observe",
+            "right 0in at 100yd",
             "--observe",
             "distance 150yd at highest",
         ],
@@ -1157,7 +1197,7 @@ fn shell_words(line: &str) -> Vec<String> {
 fn each_failure_has_its_own_exit_status() {
     let code = |rest: &[&str]| {
         let d = dir("status", &[]);
-        let mut args = vec!["solve", "tikka.toml", "eldm-140.toml"];
+        let mut args = vec!["solve", "tikka.toml", "eldm-140.toml", "zero-100yd.toml"];
         args.extend_from_slice(rest);
         let o = Command::new(env!("CARGO_BIN_EXE_backsight"))
             .args(&args)
@@ -1247,9 +1287,7 @@ fn freeing_many_counts_them_all() {
     )
     .ok()
     .line("Free", "3");
-    std_run("many-free", "check", &["--drop", "rifle.zero"])
-        .ok()
-        .line("Free", "2");
+    bare_run("many-free", "check", &[]).ok().line("Free", "2");
 }
 
 #[test]
@@ -1305,7 +1343,9 @@ fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
             .collect();
         assert_eq!(labels, ["error", "unmet", "stopped", "hint"], "{}", r.err);
         assert_eq!(r.out, "", "{command}");
-        r.fails_with("unmet: rifle.zero = \"100yd\" (tikka.toml:4): height: 2.8 in, not 0.0 in");
+        r.fails_with(
+            "unmet: \"height 0in at 100yd\" (zero-100yd.toml:5): height: 2.8 in, not 0.0 in",
+        );
     }
 }
 
@@ -1326,7 +1366,7 @@ fn prose_fits_in_eighty_columns() {
     let d = dir("width", &[]);
     let cases: &[&[&str]] = &[
         &["check", "tikka.toml"],
-        &["check", "tikka.toml", "eldm-140.toml"],
+        &["check", "tikka.toml", "eldm-140.toml", "zero-100yd.toml"],
         &["check", "eldm-140.toml"],
         &["presets"],
         &["--help"],
@@ -1336,6 +1376,7 @@ fn prose_fits_in_eighty_columns() {
             "solve",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--set",
             "rifle.elevation=2mil",
@@ -1345,6 +1386,7 @@ fn prose_fits_in_eighty_columns() {
             "velocity",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--observe",
             "velocity 2600fps at 100yd",
@@ -1353,24 +1395,40 @@ fn prose_fits_in_eighty_columns() {
             "zero",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--move",
             "200yd",
         ],
-        &["events", "tikka.toml", "eldm-140.toml", "@std"],
+        &[
+            "events",
+            "tikka.toml",
+            "eldm-140.toml",
+            "zero-100yd.toml",
+            "@std",
+        ],
         &[
             "mpbr",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--vital",
             "0.01in",
         ],
-        &["dope", "tikka.toml", "eldm-140.toml", "--at", "300yd"],
+        &[
+            "dope",
+            "tikka.toml",
+            "eldm-140.toml",
+            "zero-100yd.toml",
+            "--at",
+            "300yd",
+        ],
         &[
             "solve",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--ask",
             "nowhere",
@@ -1379,6 +1437,7 @@ fn prose_fits_in_eighty_columns() {
             "solve",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--ask",
             "distance at the moon",
@@ -1390,6 +1449,7 @@ fn prose_fits_in_eighty_columns() {
             "table",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@std",
             "--show",
             "drop",
@@ -1424,6 +1484,7 @@ fn sea_level_pressure_needs_an_altitude() {
             "solve",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@level",
             "@calm",
             "--set",
@@ -1480,6 +1541,7 @@ fn hints_say_what_to_give_for_each_free_quantity() {
             "check",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@level",
             "@calm",
             "@icao",
@@ -1506,8 +1568,8 @@ fn hints_say_what_to_give_for_each_free_quantity() {
     )
     .ok()
     .line("Free", "2: ")
-    .line("elevation", "give rifle.zero, or observe drops")
-    .line("azimuth", "give rifle.zero, or observe windage");
+    .line("elevation", "observe a zero, or drops")
+    .line("azimuth", "observe a zero, or windage");
 }
 
 #[test]
@@ -1555,12 +1617,7 @@ fn dope_an_inch_from_the_muzzle() {
 
 #[test]
 fn a_two_thousand_yard_zero_is_determined() {
-    let r = std_run(
-        "zero-2000",
-        "solve",
-        &["--set", "rifle.zero=2000yd", "--angle", "mil"],
-    )
-    .ok();
+    let r = zeroed_run("zero-2000", "solve", "2000yd", &["--angle", "mil"]).ok();
     r.line("6 facts, 6 unknowns", "χ² 0.00");
     let elevation = answer(&r, "elevation");
     assert!((30.0..45.0).contains(&elevation), "{}", r.out);
@@ -1570,7 +1627,7 @@ fn a_two_thousand_yard_zero_is_determined() {
 fn a_five_thousand_yard_zero_is_vague_but_known() {
     // The 15 fps spread in velocity and 5 % in BC spread the elevation over
     // 75 moa.
-    std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
+    zeroed_run("zero-5000", "solve", "5000yd", &[])
         .ok()
         .line("elevation", "±74.66");
 }
@@ -1623,6 +1680,7 @@ fn fits_from_times_velocities_and_weather() {
             "solve",
             "tikka.toml",
             "eldm-140.toml",
+            "zero-100yd.toml",
             "@level",
             "@calm",
             "--set",
@@ -1679,8 +1737,8 @@ fn shots_are_named_and_checked() {
         ],
     )
     .fails_with("two shots named a");
-    std_run("shots-key", "solve", &["--shot", "a changes rifle.zero"])
-        .fails_with("a shot cannot change rifle.zero");
+    std_run("shots-key", "solve", &["--shot", "a changes load.drag"])
+        .fails_with("a shot cannot change load.drag");
     std_run("shots-usage", "solve", &["--shot", "a rifle.elevation"])
         .fails_with("write a shot as NAME changes KEY");
     let many: Vec<String> = (0..4)
