@@ -867,8 +867,8 @@ fn a_far_off_observation_fits_but_is_far_from_the_value_given() {
 }
 
 #[test]
-fn conflicting_observations_are_reported_as_inconsistent() {
-    std_run(
+fn conflicting_observations_are_all_listed() {
+    let r = std_run(
         "conflict",
         "fit bc",
         &[
@@ -878,9 +878,46 @@ fn conflicting_observations_are_reported_as_inconsistent() {
             "elevation 5mil+-0.05 at 600yd",
         ],
     )
-    .ok()
-    .line("Inconsistent", "5 constraints, 4 unknowns")
-    .line("elevation at 600 yd", "misses by");
+    .ok();
+    r.line("Does not fit", "5 constraints, 4 unknowns")
+        .line("the closest fit from this starting point does not meet", "")
+        .line("\"elevation 3.9mil+-0.05 at 600yd\" (--observe)", "")
+        .line("\"elevation 5mil+-0.05 at 600yd\" (--observe)", "")
+        .line(
+            "Different starting values might, or a fact may be wrong.",
+            "",
+        );
+    // Halfway between the two, 0.55 mil from each: 11σ.
+    assert_eq!(r.out.matches("(11.0σ off)").count(), 2, "{}", r.out);
+}
+
+#[test]
+fn a_lobbed_shot_fits_only_from_a_steep_start() {
+    // Facts of a real shot, landing at 600 yd after nearly a minute. From the
+    // usual flat start they do not fit, and that must not be put down to the
+    // facts alone; from a steep one they do.
+    let facts = [
+        "--drop",
+        "rifle.zero.height",
+        "--set",
+        "load.velocity=2710fps",
+        "--set",
+        "settings.max_time=120s",
+        "--observe",
+        "height 0yd+-5yd at 600yd",
+        "--observe",
+        "time 57.0s+-1s at 600yd",
+    ];
+    std_run("lobbed", "solve", &facts)
+        .ok()
+        .line("Does not fit", "3 constraints, 2 unknowns")
+        .line("\"time 57.0s+-1s at 600yd\" (--observe)", "")
+        .line("time: ", "not 57.000 s")
+        .line("Different starting values might", "");
+    let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
+    std_run("lobbed", "solve", &steep)
+        .ok()
+        .line("Overdetermined", "all fit within");
 }
 
 #[test]
@@ -1124,15 +1161,15 @@ fn strict_exits_3_when_the_result_fails_its_own_check() {
             String::from_utf8_lossy(&o.stdout).into_owned(),
         )
     };
-    // An elevation that misses the zero is inconsistent: printed either way,
+    // An elevation that misses the zero does not fit it: printed either way,
     // but only --strict says so in the exit status.
     let wrong = ["@std", "--set", "rifle.elevation=2mil"];
     let (plain, out) = code("strict", "solve", &wrong);
     assert_eq!(plain, Some(0));
-    assert!(out.starts_with("Inconsistent"), "{out}");
+    assert!(out.starts_with("Does not fit"), "{out}");
     let (strict, out) = code("strict", "solve", &[&wrong[..], &["--strict"]].concat());
     assert_eq!(strict, Some(3));
-    assert!(out.starts_with("Inconsistent"), "{out}");
+    assert!(out.starts_with("Does not fit"), "{out}");
     // Recipes too.
     let dope = [&wrong[..], &["--at", "300yd", "--strict"]].concat();
     assert_eq!(code("strict", "dope", &dope).0, Some(3));
@@ -1239,11 +1276,12 @@ fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
 }
 
 #[test]
-fn giving_elevation_as_well_as_a_zero_can_be_inconsistent() {
+fn giving_elevation_as_well_as_a_zero_may_not_fit() {
     std_run("elev-zero", "solve", &["--set", "rifle.elevation=2mil"])
         .ok()
-        .line("Inconsistent", "3 constraints, 2 unknowns")
-        .line("zero (height) at 100 yd", "misses by");
+        .line("Does not fit", "3 constraints, 2 unknowns")
+        .line("rifle.zero = \"100yd\" (tikka.toml:4)", "")
+        .line("height: ", "not 0.0 in");
 }
 
 /// Prose is laid out a fact to a line, so the commands below, on the sample

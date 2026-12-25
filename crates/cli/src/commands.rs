@@ -348,7 +348,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         let per = if built.mass_kg.is_some() { 8 } else { 7 };
         let mut groups = Vec::new();
         for block in run.answers.chunks(per) {
@@ -422,7 +422,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         return Ok(out);
     }
     let mut out = solved(inputs, &first, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         match run.spec.given.get(&Key::Zero) {
             Some(z) if !run.spec.drop_zero_height => {
                 out += &format!("Zeroed at {} ({})\n", z.text, z.source);
@@ -500,7 +500,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         let mut out = format!(
             "mpbr        stays within {half} {unit} of the line of sight out to the MPBR\n"
         );
-        out += &report::table_summary(run.spec, run.built, run.solution);
+        out += &report::table_summary(system, run.spec, run.built, run.solution);
         let a = &run.answers;
         let row = |label: &str, i: usize, note: &str| {
             let (value, rest) = a[i].0.format(&a[i].1);
@@ -561,7 +561,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
         let muzzle = run
             .solution

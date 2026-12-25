@@ -44,10 +44,13 @@ pub enum Status {
     /// range. The values are one solution among many, the one nearest the
     /// starting point.
     Underdetermined,
-    /// No values fit every constraint: see [`Solution::worst`]. Only possible
-    /// with more constraints than unknowns; with fewer, a misfit is a dead end
-    /// and [`Problem::solve`] fails with [`Error::Unreachable`]. Then
-    /// [`Problem::closest`] gives this status.
+    /// The best fit found from the starting point misses a constraint by more
+    /// than [`INCONSISTENT_SIGMAS`]: see [`Solution::residuals`]. The data may
+    /// contradict itself, or another starting point may lead to a better fit.
+    ///
+    /// [`Problem::solve`] gives this only with more constraints than unknowns.
+    /// With fewer, a misfit is a dead end and it fails with
+    /// [`Error::Unreachable`]; then [`Problem::closest`] gives this status.
     Inconsistent,
 }
 
@@ -218,9 +221,9 @@ impl<'a, R: Real> Problem<'a, R> {
     /// constraint, [`Error::NotReached`] if the starting point does not reach
     /// an observation, and [`Error::NoConvergence`] if the search runs out of
     /// steps. A search that runs out of steps while a constraint still misses
-    /// by hundreds of σ, and barely improving, is not unsettled but
-    /// contradictory data: it ends [`Status::Inconsistent`] at the best fit
-    /// found, so the misfits can be seen.
+    /// by hundreds of σ, and barely improving, has nothing left to settle: it
+    /// ends [`Status::Inconsistent`] at the best fit found, so the misfits can
+    /// be seen.
     pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
         self.search(false)
     }

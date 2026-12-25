@@ -80,7 +80,7 @@ pub struct Inputs {
     /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
     #[arg(long, value_enum, hide_possible_values = true)]
     pub angle: Option<Angle>,
-    /// Exit 3 if a fit is inconsistent or weak, or check finds free unknowns
+    /// Exit 3 if a fit misses a fact or is weak, or check finds free unknowns
     #[arg(long)]
     pub strict: bool,
 }
@@ -217,7 +217,7 @@ fn table(args: TableArgs) -> Result<String, String> {
             }
             return Ok(table);
         }
-        let mut out = report::table_summary(run.spec, run.built, run.solution) + &table;
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution) + &table;
         if let Some(note) = note {
             out += &format!("\n  {note}\n");
         }

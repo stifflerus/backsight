@@ -395,7 +395,7 @@ fn mistakes_point_at_the_line() {
 }
 
 #[test]
-fn a_misread_observation_is_inconsistent() {
+fn a_misread_observation_is_listed_as_not_met() {
     let t = truth();
     let mut day = String::new();
     for (yards, extra) in [(300.0, 0.0), (500.0, 0.0), (700.0, 2.0), (900.0, 0.0)] {
@@ -428,7 +428,12 @@ fn a_misread_observation_is_inconsistent() {
     );
     assert!(r.ok, "{}", r.err);
     assert!(
-        r.out.contains("Inconsistent") && r.out.contains("elevation at 700 yd (day.toml:"),
+        r.out
+            .contains("\nDoes not fit: 6 constraints, 3 unknowns\n")
+            && r.out.contains("Check the one furthest off first")
+            && r.out
+                .lines()
+                .any(|l| l.contains("mil +- 0.05 at 700 yd\" (day.toml:")),
         "{}",
         r.out
     );

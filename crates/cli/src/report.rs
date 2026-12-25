@@ -457,14 +457,26 @@ pub fn no_answer(system: System, built: &Built, e: Error) -> String {
         ),
         Error::Unreachable => (
             "the closest fit from this starting point does not meet",
-            missed(system, built),
+            built
+                .problem()
+                .closest()
+                .map(|s| missed(system, built, &s))
+                .unwrap_or_default(),
         ),
         _ => return error(e),
     };
     if unmet.is_empty() {
         return error(e);
     }
-    let mut out = format!("no answer found: {tried}\n");
+    format!(
+        "no answer found: {tried}\n{}  A longer time limit or different starting values might.",
+        fact_lines(&unmet)
+    )
+}
+
+/// Facts not met, each followed by what the bullet did instead.
+fn fact_lines(unmet: &[(String, String)]) -> String {
+    let mut out = String::new();
     let mut last = "";
     for (i, (fact, did)) in unmet.iter().enumerate() {
         // The two halves of a zero are one fact, and often one reason.
@@ -476,7 +488,7 @@ pub fn no_answer(system: System, built: &Built, e: Error) -> String {
         let _ = writeln!(out, "    {did}");
         last = fact;
     }
-    out + "  A longer time limit or different starting values might."
+    out
 }
 
 /// Every fact whose place the starting trajectory does not get to, each with
@@ -566,15 +578,14 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     Some(format!("{}: {did}, in {time}", observed.name()))
 }
 
-/// Every fact the best fit found misses by more than
-/// [`INCONSISTENT_SIGMAS`], each with the value it has there instead.
-fn missed(system: System, built: &Built) -> Vec<(String, String)> {
-    let problem = built.problem();
-    let Ok(closest) = problem.closest() else {
-        return Vec::new();
+/// Every fact a fit misses by more than [`INCONSISTENT_SIGMAS`], each with
+/// the value it has there instead, and by how much.
+fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, String)> {
+    let off = |sigmas: f64| {
+        let x = sigmas.abs();
+        format!("{}σ off", fixed(x, if x < 100.0 { 1 } else { 0 }))
     };
-    closest
-        .residuals()
+    fit.residuals()
         .iter()
         .filter(|r| r.normalized().abs() > INCONSISTENT_SIGMAS)
         .filter_map(|r| match r.constraint {
@@ -582,10 +593,11 @@ fn missed(system: System, built: &Built) -> Vec<(String, String)> {
                 let (o, l) = (&built.observations[i], &built.labels[i]);
                 let (unit, _) = system.observed_unit(l.observed);
                 let did = format!(
-                    "{}: {}, not {}",
+                    "{}: {}, not {} ({})",
                     l.observed.name(),
                     crate::ask::value_text(o.value + r.misfit, unit),
-                    crate::ask::value_text(o.value, unit)
+                    crate::ask::value_text(o.value, unit),
+                    off(r.normalized())
                 );
                 Some((format!("{} ({})", l.text, l.source), did))
             }
@@ -593,13 +605,14 @@ fn missed(system: System, built: &Built) -> Vec<(String, String)> {
                 let u = &built.unknowns[i];
                 let g = built.given.iter().find(|g| g.quantity == u.quantity)?;
                 let name = name_of(u.quantity);
-                let value = closest.estimates()[i].value;
+                let value = fit.estimates()[i].value;
                 Some((
                     format!("{name} \"{}\" ({})", g.text, g.source),
                     format!(
-                        "{name}: {}, not {}",
+                        "{name}: {}, not {} ({})",
                         format_quantity(system, u.quantity, value, None),
-                        format_quantity(system, u.quantity, g.value, None)
+                        format_quantity(system, u.quantity, g.value, None),
+                        off(r.normalized())
                     ),
                 ))
             }
@@ -649,24 +662,30 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
     Err(out.trim_end().to_string())
 }
 
-fn status_line(built: &Built, s: &Solution<f64>) -> String {
+fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
-    let worst = s.worst().map(|w| {
-        let index = s
-            .residuals()
-            .iter()
-            .position(|r| std::ptr::eq(r, w))
-            .unwrap_or(0);
-        (w.normalized().abs(), constraint_name(built, index))
-    });
+    let worst = s.worst().map(|w| w.normalized().abs());
     let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
     match (s.status(), worst) {
-        (Status::Inconsistent, Some((x, what))) => {
-            format!("Inconsistent: {counts}\n  {what} misses by {x:.1}σ. Check or remove it.")
+        // The solver works from one starting point, so a misfit does not prove
+        // that the facts contradict each other.
+        (Status::Inconsistent, _) => {
+            let missed = missed(system, built, s);
+            // One wrong fact pulls the fit away from the right ones too.
+            let check = if missed.len() > 1 {
+                "\n  Check the one furthest off first."
+            } else {
+                ""
+            };
+            format!(
+                "Does not fit: {counts}\n  the closest fit from this starting point does not \
+                 meet\n{}  Different starting values might, or a fact may be wrong.{check}",
+                fact_lines(&missed)
+            )
         }
         (Status::Determined, _) => format!("Determined: {counts}, fitted exactly"),
-        (Status::Overdetermined, Some((x, _))) => {
+        (Status::Overdetermined, Some(x)) => {
             format!("Overdetermined: {counts}, all fit within {x:.1}σ")
         }
         (Status::WeaklyDetermined, _) => format!(
@@ -816,7 +835,7 @@ pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(built, s));
+    let _ = writeln!(out, "{}\n", status_line(system, built, s));
     let estimates = s.estimates();
     let rows: Vec<Row> = estimates
         .iter()
@@ -1174,10 +1193,10 @@ pub fn fixed(v: f64, places: usize) -> String {
 }
 
 /// The short summary printed above a table.
-pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
+pub fn table_summary(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(built, s));
+    let _ = writeln!(out, "{}\n", status_line(system, built, s));
     out
 }
 

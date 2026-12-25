@@ -41,7 +41,7 @@ Options for every command but `presets`:
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
-| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an inconsistent or weakly determined fit, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
+| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: a fit that misses some of the facts or is weakly determined, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
 
 Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
 
@@ -270,3 +270,5 @@ error: no answer found: the first trajectory tried does not meet
 ```
 
 This does not mean that there is no answer. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. If the first trajectory gets to every place but the solver ends up somewhere that does not fit, the message says "the closest fit from this starting point" and lists what that fit misses, including any value given with an uncertainty that it had to move too far. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer.
+
+With more facts than unknowns, a fit that misses some of them is printed as a result, headed `Does not fit`, with the same list. Then either a fact is wrong, or another starting point would fit them all. One wrong fact pulls the fit away from the right ones too, so start with the one furthest off.
