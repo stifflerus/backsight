@@ -3,7 +3,9 @@
 //! derivatives by automatic differentiation and a singular value
 //! decomposition to tell what the data does and does not determine.
 use crate::linalg::{MAX_ROWS, Matrix, Square, svd};
-use crate::problem::{Arc, MAX_FACTS, MAX_UNKNOWNS, Storage, Values, lift_event, measure};
+use crate::problem::{
+    Arc, MAX_FACTS, MAX_SHOTS, MAX_UNKNOWNS, Point, Storage, Unknown, lift_event, measure,
+};
 use crate::{
     Direction, Dual, Error, Event, Extent, Fact, Measure, Problem, Quantity, Real, Shot, Stopped,
 };
@@ -21,6 +23,9 @@ const MAX_EVALUATIONS: u32 = 100;
 /// A solved unknown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate<R> {
+    /// Which shot's: 0 for the first, whose inputs every shot shares unless
+    /// it changes them.
+    pub shot: usize,
     /// Which quantity.
     pub quantity: Quantity,
     /// Its best value.
@@ -96,10 +101,10 @@ pub struct Crossings {
 #[derive(Clone, Debug)]
 pub struct Solution<'a, R> {
     problem: Problem<'a, R>,
-    values: Values<R>,
-    storage: Storage<R>,
+    values: Point<R>,
+    storage: [Storage<R>; MAX_SHOTS],
     stopped: Option<Stopped>,
-    unknowns: [Quantity; MAX_UNKNOWNS],
+    unknowns: [Unknown; MAX_UNKNOWNS],
     unknown_count: usize,
     estimates: [Estimate<R>; MAX_UNKNOWNS],
     residuals: [Residual<R>; MAX_ROWS],
@@ -141,8 +146,8 @@ impl Analysis {
 
 /// The starting point of a fit.
 struct Start<R> {
-    base: Values<R>,
-    unknowns: [Quantity; MAX_UNKNOWNS],
+    base: Point<R>,
+    unknowns: [Unknown; MAX_UNKNOWNS],
     n: usize,
     /// The facts weighed, by index: one row each.
     rows_of: [usize; MAX_FACTS],
@@ -335,10 +340,10 @@ impl<'a, R: Real> Problem<'a, R> {
             }
         }
         let mut stopped = exhausted.then_some(Stopped::StillChanging(MAX_EVALUATIONS));
-        for (k, &q) in setup.unknowns.iter().enumerate() {
+        for (k, u) in setup.unknowns.iter().enumerate() {
             let push = free_step[k] * unit(scale[k]); // in σ, roughly
             if (fit.x[k] <= lo[k] && push < -tolerance) || (fit.x[k] >= hi[k] && push > tolerance) {
-                stopped = Some(Stopped::AtBound(q));
+                stopped = Some(Stopped::AtBound(u.quantity));
                 break;
             }
         }
@@ -346,11 +351,12 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut solution = Solution {
             problem: *self,
             values: base,
-            storage: Storage::new(),
+            storage: [Storage::new(); MAX_SHOTS],
             stopped,
             unknowns,
             unknown_count: n,
             estimates: [Estimate {
+                shot: 0,
                 quantity: Quantity::MuzzleVelocityMps,
                 value: zero,
                 sigma: zero,
@@ -368,21 +374,25 @@ impl<'a, R: Real> Problem<'a, R> {
             scale,
             active: dec.active,
         };
-        for (k, &q) in setup.unknowns.iter().enumerate() {
-            solution.values[q.index()] = fit.x[k];
+        for (k, &u) in setup.unknowns.iter().enumerate() {
+            self.set(&mut solution.values, u, fit.x[k]);
         }
-        self.fill(&solution.values, &mut solution.storage)?;
+        for shot in 0..self.shot_count() {
+            let values = self.shot_values(&solution.values, shot);
+            self.fill(&values, &mut solution.storage[shot])?;
+        }
 
         let (rank, free) = freedom(&dec, n);
         solution.rank = rank;
-        for (k, &q) in setup.unknowns.iter().enumerate() {
+        for (k, &u) in setup.unknowns.iter().enumerate() {
             let sigma = if free[k] {
                 c(f64::INFINITY)
             } else {
                 solution.covariance(k, k).sqrt()
             };
             solution.estimates[k] = Estimate {
-                quantity: q,
+                shot: u.shot,
+                quantity: u.quantity,
                 value: fit.x[k],
                 sigma,
             };
@@ -410,15 +420,15 @@ impl<'a, R: Real> Problem<'a, R> {
         self.validate()?;
         let c = R::from_f64;
         let zero = R::zero();
-        let base = self.start_values();
+        let base = self.start_point();
         let (unknowns, n) = self.unknowns();
         // Every fact is weighed but the one exact fact that fixes each input.
         let mut rows_of = [0; MAX_FACTS];
         let mut rows = 0;
         for (i, f) in self.facts.iter().enumerate() {
-            let fixing = f
-                .fixes()
-                .is_some_and(|q| self.facts[..i].iter().all(|g| g.fixes() != Some(q)));
+            let fixing = self
+                .fixed_by(f)
+                .is_some_and(|u| self.facts[..i].iter().all(|g| self.fixed_by(g) != Some(u)));
             if !fixing {
                 rows_of[rows] = i;
                 rows += 1;
@@ -432,16 +442,17 @@ impl<'a, R: Real> Problem<'a, R> {
             jac: [[zero; MAX_UNKNOWNS]; MAX_ROWS],
         };
         let mut high_arc = None;
-        for (k, &q) in unknowns[..n].iter().enumerate() {
-            let (a, b) = q.valid_range();
+        for (k, &u) in unknowns[..n].iter().enumerate() {
+            let (a, b) = u.quantity.valid_range();
             lo[k] = c(a);
             hi[k] = c(b);
-            fit.x[k] = base[q.index()].max(lo[k]).min(hi[k]);
-            let told = self
-                .facts
-                .iter()
-                .any(|f| f.subject == crate::problem::Subject::Input(q));
-            if !told && q == Quantity::ElevationRad && self.arc == Arc::High {
+            fit.x[k] = self.get(&base, u).max(lo[k]).min(hi[k]);
+            let told = self.facts.iter().any(|f| self.about(f) == Some(u));
+            let elevation = Unknown {
+                shot: 0,
+                quantity: Quantity::ElevationRad,
+            };
+            if !told && u == elevation && self.arc == Arc::High {
                 high_arc = Some(k);
             }
         }
@@ -545,9 +556,9 @@ impl<'a, R: Real> Problem<'a, R> {
         setup: &Setup<'_, R>,
         fit: &mut Fit<R>,
     ) -> Result<(), Error> {
-        let values = seeded::<R, N>(setup.base, setup.unknowns.iter().copied(), &fit.x);
+        let point = seeded::<R, N>(self, setup.base, setup.unknowns, &fit.x);
         let mut out = [Dual::<R, N>::constant(R::zero()); MAX_FACTS];
-        self.evaluate(&values, self.facts, &mut out)?;
+        self.evaluate(&point, self.facts, &mut out)?;
         for (i, &index) in setup.rows.iter().enumerate() {
             let f = &self.facts[index];
             let sigma = f.weight_sigma();
@@ -561,12 +572,12 @@ impl<'a, R: Real> Problem<'a, R> {
 
     /// Normalised residuals at `x`, without derivatives.
     fn residuals_at(&self, setup: &Setup<'_, R>, x: &[R], r: &mut [R]) -> Result<(), Error> {
-        let mut values = *setup.base;
-        for (&q, &v) in setup.unknowns.iter().zip(x) {
-            values[q.index()] = v;
+        let mut point = *setup.base;
+        for (&u, &v) in setup.unknowns.iter().zip(x) {
+            self.set(&mut point, u, v);
         }
         let mut out = [R::zero(); MAX_FACTS];
-        self.evaluate(&values, self.facts, &mut out)?;
+        self.evaluate(&point, self.facts, &mut out)?;
         for (i, &index) in setup.rows.iter().enumerate() {
             let f = &self.facts[index];
             r[i] = (out[index] - f.value) / f.weight_sigma();
@@ -578,8 +589,8 @@ impl<'a, R: Real> Problem<'a, R> {
 /// What a fit works on: every input's value, which of them are unknown, and
 /// which facts are weighed.
 struct Setup<'s, R> {
-    base: &'s Values<R>,
-    unknowns: &'s [Quantity],
+    base: &'s Point<R>,
+    unknowns: &'s [Unknown],
     rows: &'s [usize],
 }
 
@@ -601,17 +612,21 @@ fn freedom<R: Real>(dec: &Decomposition<R>, n: usize) -> (usize, [bool; MAX_UNKN
     (rank, free)
 }
 
-/// Values with unknown number `k` made dual variable `k`.
+/// The point with unknown number `k` at `x[k]`, made dual variable `k`.
 fn seeded<R: Real, const N: usize>(
-    base: &Values<R>,
-    unknowns: impl Iterator<Item = Quantity>,
+    problem: &Problem<'_, R>,
+    base: &Point<R>,
+    unknowns: &[Unknown],
     x: &[R],
-) -> Values<Dual<R, N>> {
-    let mut values = base.map(Dual::constant);
-    for (k, q) in unknowns.enumerate() {
-        values[q.index()] = Dual::variable(x[k], k);
+) -> Point<Dual<R, N>> {
+    let mut point = Point {
+        shared: base.shared.map(Dual::constant),
+        changed: base.changed.map(Dual::constant),
+    };
+    for (k, &u) in unknowns.iter().enumerate() {
+        problem.set(&mut point, u, Dual::variable(x[k], k));
     }
-    values
+    point
 }
 
 /// Scales each unknown by the largest effect it has had on the residuals, so
@@ -703,14 +718,32 @@ impl<'a, R: Real> Solution<'a, R> {
         self.unknown_count
     }
 
-    /// The estimate of one quantity, if it was an unknown.
+    /// The estimate of one quantity of the first shot, if it was an
+    /// unknown.
     pub fn estimate(&self, quantity: Quantity) -> Option<&Estimate<R>> {
-        self.estimates().iter().find(|e| e.quantity == quantity)
+        self.estimate_in(0, quantity)
     }
 
-    /// The value of any quantity: solved if it was unknown, otherwise as given.
+    /// The estimate of one quantity of a shot, if it was an unknown: the
+    /// shot's own if it changes it, or else the first shot's.
+    pub fn estimate_in(&self, shot: usize, quantity: Quantity) -> Option<&Estimate<R>> {
+        let u = self.problem.owner(shot, quantity);
+        self.estimates()
+            .iter()
+            .find(|e| e.shot == u.shot && e.quantity == u.quantity)
+    }
+
+    /// The value of any quantity of the first shot: solved if it was
+    /// unknown, otherwise as given.
     pub fn value(&self, quantity: Quantity) -> Result<R, Error> {
-        let v = self.values[quantity.index()];
+        self.value_in(0, quantity)
+    }
+
+    /// The value of any quantity of a shot.
+    pub fn value_in(&self, shot: usize, quantity: Quantity) -> Result<R, Error> {
+        let v = self
+            .problem
+            .get(&self.values, self.problem.owner(shot, quantity));
         if v.is_finite() {
             Ok(v)
         } else {
@@ -772,15 +805,35 @@ impl<'a, R: Real> Solution<'a, R> {
         self.evaluations
     }
 
-    /// The shot with every unknown at its solved value.
+    /// The first shot with every unknown at its solved value.
     pub fn shot(&self) -> Result<Shot<'_, R>, Error> {
-        self.problem.assemble(&self.values, &self.storage)
+        self.shot_in(0)
     }
 
-    /// Predicts a measure at a point of the solved trajectory, with its
+    /// A shot with every unknown at its solved value.
+    pub fn shot_in(&self, shot: usize) -> Result<Shot<'_, R>, Error> {
+        let storage = self.storage.get(shot).ok_or(Error::InvalidInput("shot"))?;
+        let values = self.problem.shot_values(&self.values, shot);
+        self.problem.assemble(&values, storage)
+    }
+
+    /// Predicts a measure at a point of the solved first shot, with its
     /// uncertainty.
     pub fn predict(&self, at: Event<R>, measure: Measure) -> Result<Prediction<R>, Error> {
-        let o = Fact::measure(at, measure, R::zero());
+        self.predict_in(0, at, measure)
+    }
+
+    /// Predicts a measure at a point of a solved shot, with its uncertainty.
+    pub fn predict_in(
+        &self,
+        shot: usize,
+        at: Event<R>,
+        measure: Measure,
+    ) -> Result<Prediction<R>, Error> {
+        if shot >= MAX_SHOTS {
+            return Err(Error::InvalidInput("shot"));
+        }
+        let o = Fact::measure(at, measure, R::zero()).in_shot(shot);
         match self.n() {
             0 | 1 => self.predict_n::<1>(o),
             2 => self.predict_n::<2>(o),
@@ -791,20 +844,20 @@ impl<'a, R: Real> Solution<'a, R> {
     }
 
     fn predict_n<const N: usize>(&self, o: Fact<R>) -> Result<Prediction<R>, Error> {
-        let values = self.seeded_values::<N>();
+        let point = self.seeded_point::<N>();
         let mut out = [Dual::<R, N>::constant(R::zero())];
-        self.problem.evaluate(&values, &[o], &mut out)?;
+        self.problem.evaluate(&point, &[o], &mut out)?;
         Ok(self.spread(&out[0]))
     }
 
     /// Every value, with each unknown made a dual variable.
-    fn seeded_values<const N: usize>(&self) -> Values<Dual<R, N>> {
+    fn seeded_point<const N: usize>(&self) -> Point<Dual<R, N>> {
         let unknowns = &self.unknowns[..self.n()];
         let mut x = [R::zero(); MAX_UNKNOWNS];
-        for (k, q) in unknowns.iter().enumerate() {
-            x[k] = self.values[q.index()];
+        for (k, &u) in unknowns.iter().enumerate() {
+            x[k] = self.problem.get(&self.values, u);
         }
-        seeded::<R, N>(&self.values, unknowns.iter().copied(), &x)
+        seeded::<R, N>(&self.problem, &self.values, unknowns, &x)
     }
 
     /// A value with its uncertainty, from its derivatives.
@@ -853,23 +906,38 @@ impl<'a, R: Real> Solution<'a, R> {
         asked: Measure,
         out: &mut [Crossing<R>],
     ) -> Result<Crossings, Error> {
+        self.crossings_in(0, measure, value, asked, out)
+    }
+
+    /// [`crossings`](Self::crossings) in a shot.
+    pub fn crossings_in(
+        &self,
+        shot: usize,
+        measure: Measure,
+        value: R,
+        asked: Measure,
+        out: &mut [Crossing<R>],
+    ) -> Result<Crossings, Error> {
+        if shot >= MAX_SHOTS {
+            return Err(Error::InvalidInput("shot"));
+        }
+        let how = (shot, measure, value, asked);
         match self.n() {
-            0 | 1 => self.crossings_n::<1>(measure, value, asked, out),
-            2 => self.crossings_n::<2>(measure, value, asked, out),
-            3 | 4 => self.crossings_n::<4>(measure, value, asked, out),
-            5..=8 => self.crossings_n::<8>(measure, value, asked, out),
-            _ => self.crossings_n::<MAX_UNKNOWNS>(measure, value, asked, out),
+            0 | 1 => self.crossings_n::<1>(how, out),
+            2 => self.crossings_n::<2>(how, out),
+            3 | 4 => self.crossings_n::<4>(how, out),
+            5..=8 => self.crossings_n::<8>(how, out),
+            _ => self.crossings_n::<MAX_UNKNOWNS>(how, out),
         }
     }
 
     fn crossings_n<const N: usize>(
         &self,
-        measure_of: Measure,
-        value: R,
-        asked: Measure,
+        (shot, measure_of, value, asked): (usize, Measure, R, Measure),
         out: &mut [Crossing<R>],
     ) -> Result<Crossings, Error> {
-        let values = self.seeded_values::<N>();
+        let point = self.seeded_point::<N>();
+        let values = self.problem.shot_values(&point, shot);
         let mut storage = Storage::new();
         self.problem.fill(&values, &mut storage)?;
         let shot = self.problem.assemble(&values, &storage)?;
@@ -914,14 +982,20 @@ impl<'a, R: Real> Solution<'a, R> {
     /// flight, up to [`Shot::max_time_s`]: what a measure that never
     /// crosses a value ran through instead.
     pub fn extent(&self, measure: Measure) -> Result<Extent<R>, Error> {
-        let shot = self.shot()?;
-        let mut flight = shot.fly()?;
+        self.extent_in(0, measure)
+    }
+
+    /// [`extent`](Self::extent) in a shot.
+    pub fn extent_in(&self, shot: usize, measure: Measure) -> Result<Extent<R>, Error> {
+        let model = self.shot_in(shot)?;
+        let mut flight = model.fly()?;
         if measure != Measure::EnergyJ {
             return flight.extent(measure);
         }
+        let values = self.problem.shot_values(&self.values, shot);
         let mass = self
             .problem
-            .mass(&self.values)
+            .mass(&values)
             .ok_or(Error::InvalidInput("mass_kg"))?;
         let e = flight.extent(Measure::SpeedMps)?;
         let energy = |v: R| R::from_f64(0.5) * mass * v * v;

@@ -72,7 +72,7 @@ fn estimate(sol: &Solution<f64>, q: Quantity) -> Estimate<f64> {
 
 fn index(p: &Problem<f64>, q: Quantity) -> usize {
     let (unknowns, n) = p.unknowns();
-    unknowns[..n].iter().position(|&u| u == q).unwrap()
+    unknowns[..n].iter().position(|u| u.quantity == q).unwrap()
 }
 
 /// A shot that starts from wrong values, for the solver to correct.
@@ -125,7 +125,8 @@ fn an_exact_fact_about_an_input_fixes_it_and_a_missing_one_leaves_it_unknown() {
     p.facts = &facts;
     let (unknowns, n) = p.unknowns();
     assert_eq!(n, 7);
-    assert!(!unknowns[..n].contains(&Velocity) && unknowns[..n].contains(&Bc));
+    let has = |q| unknowns[..n].iter().any(|u| u.quantity == q);
+    assert!(!has(Velocity) && has(Bc));
     // A second exact fact about the same input is weighed like any other.
     let facts = fixing(
         &p,
@@ -822,18 +823,12 @@ fn a_wind_by_speed_and_direction_finds_the_crosswind_and_tailwind() {
     let (speed, from) = (4.0, 60f64.to_radians());
     let wind = |speed: f64| {
         [
-            Fact {
-                subject: Subject::Derived(Derived::WindFromRad(from)),
-                value: speed,
-                sigma: 0.0,
-            },
-            Fact {
-                subject: Subject::Derived(Derived::WindFromRad(
-                    from + core::f64::consts::FRAC_PI_2,
-                )),
-                value: 0.0,
-                sigma: 0.0,
-            },
+            Fact::derived(Derived::WindFromRad(from), speed, 0.0),
+            Fact::derived(
+                Derived::WindFromRad(from + core::f64::consts::FRAC_PI_2),
+                0.0,
+                0.0,
+            ),
         ]
     };
     let p = Problem::new(truth::<f64>());
@@ -868,11 +863,7 @@ fn a_sea_level_pressure_finds_the_station_pressure_from_the_altitude() {
     let mut p = Problem::new(truth::<f64>());
     p.weather = Some(Weather::from_sea_level_pressure(101_325.0, 0.0, 288.15, 0.5).unwrap());
     p.altitude_m = Some(altitude);
-    let slp = Fact {
-        subject: Subject::Derived(Derived::SeaLevelPressurePa),
-        value: 101_000.0,
-        sigma: 0.0,
-    };
+    let slp = Fact::derived(Derived::SeaLevelPressurePa, 101_000.0, 0.0);
     let facts = fixing(&p, &[StationPressurePa], &[slp]);
     p.facts = &facts;
     let sol = p.solve().unwrap();
@@ -880,4 +871,83 @@ fn a_sea_level_pressure_finds_the_station_pressure_from_the_altitude() {
     // Without an altitude, there is no sea-level pressure.
     p.altitude_m = None;
     assert_eq!(p.solve().unwrap_err(), Error::InvalidInput("altitude_m"));
+}
+
+// Shots: several shots solved together, sharing every input a shot does not
+// change.
+
+fn change(shot: usize, quantity: Quantity) -> Unknown {
+    Unknown { shot, quantity }
+}
+
+#[test]
+fn a_second_shot_with_its_own_elevation_finds_another_zero() {
+    let t = truth::<f64>();
+    let mut p = Problem::new(t);
+    let changes = [change(1, Elevation)];
+    p.changes = &changes;
+    let given = [
+        zero(units::yards(100.0)),
+        zero(units::yards(200.0)).in_shot(1),
+    ];
+    let facts = fixing(&p, &[Elevation], &given);
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    assert!(determined(&sol));
+    assert_eq!(sol.estimates().len(), 2);
+    let expected = t.zero_elevation(units::yards(200.0), 0.0).unwrap();
+    close(sol.value(Elevation).unwrap(), t.elevation_rad, 1e-7);
+    close(sol.value_in(1, Elevation).unwrap(), expected, 1e-7);
+    assert_eq!(sol.estimate_in(1, Elevation).unwrap().shot, 1);
+    // A shot that does not change an input shares the first shot's.
+    assert_eq!(sol.estimate_in(1, Velocity).copied(), None);
+    close(sol.value_in(1, Velocity).unwrap(), 823.0, 1e-9);
+    let at = Event::distance(units::yards(200.0));
+    let height = sol.predict_in(1, at, Measure::HeightM).unwrap();
+    close(height.value, 0.0, 1e-6);
+    let first = sol.predict(at, Measure::HeightM).unwrap();
+    assert!(first.value < -0.01, "{}", first.value);
+}
+
+#[test]
+fn shots_share_what_they_do_not_change() {
+    // Velocity is learned from a drop in the second shot alone, whose
+    // elevation is known; the first shot's elevation then follows from its
+    // zero and that velocity.
+    let t = truth::<f64>();
+    let mut moved = t;
+    moved.elevation_rad = t.zero_elevation(units::yards(200.0), 0.0).unwrap();
+    let mut p = Problem::new(t);
+    let changes = [change(1, Elevation)];
+    p.changes = &changes;
+    let given = [
+        zero(units::yards(100.0)),
+        Fact::exact(Elevation, moved.elevation_rad).in_shot(1),
+        drop_at(&moved, units::yards(600.0)).in_shot(1),
+    ];
+    let facts = fixing(&p, &[Elevation, Velocity], &given);
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    assert!(determined(&sol));
+    close(sol.value(Velocity).unwrap(), 823.0, 0.01);
+    close(sol.value(Elevation).unwrap(), t.elevation_rad, 1e-7);
+    close(
+        sol.value_in(1, Elevation).unwrap(),
+        moved.elevation_rad,
+        1e-12,
+    );
+    let shot = sol.shot_in(1).unwrap();
+    close(shot.elevation_rad, moved.elevation_rad, 1e-12);
+}
+
+#[test]
+fn shots_out_of_range_are_unreadable() {
+    let mut p = Problem::new(truth::<f64>());
+    let changes = [change(0, Elevation)];
+    p.changes = &changes;
+    assert_eq!(p.solve().unwrap_err(), Error::InvalidInput("shot"));
+    p.changes = &[];
+    let facts = [zero(units::yards(100.0)).in_shot(problem::MAX_SHOTS)];
+    p.facts = &facts;
+    assert_eq!(p.solve().unwrap_err(), Error::InvalidInput("shot"));
 }

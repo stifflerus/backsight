@@ -11,13 +11,19 @@ use crate::{
     Atmosphere, BallisticCoefficient, BcBand, Drag, Error, Event, Real, Sample, Shot, WindSegment,
 };
 
-/// Most unknowns in one problem: every quantity in the registry.
-pub const MAX_UNKNOWNS: usize = Quantity::COUNT;
+/// Most shots in one problem: the first, and up to three that change some of
+/// its inputs.
+pub const MAX_SHOTS: usize = 4;
+/// Most inputs that later shots change, counted over all of them.
+pub const MAX_CHANGES: usize = 9;
+/// Most unknowns in one problem: every quantity in the registry, and every
+/// change.
+pub const MAX_UNKNOWNS: usize = Quantity::COUNT + MAX_CHANGES;
 /// Most facts about the trajectory in one problem.
 pub const MAX_OBSERVATIONS: usize = 24;
 /// Most facts in one problem: those about the trajectory, and one about each
-/// input.
-pub const MAX_FACTS: usize = MAX_OBSERVATIONS + Quantity::COUNT;
+/// unknown.
+pub const MAX_FACTS: usize = MAX_OBSERVATIONS + MAX_UNKNOWNS;
 /// An exact fact that is not an input is met to this fraction of its
 /// typical uncertainty: far below anything measurable, yet still a number the
 /// solver can weigh.
@@ -161,6 +167,24 @@ impl Quantity {
     }
 }
 
+/// An input of one shot. The first shot, number 0, has every input; a later
+/// shot shares them, except for the ones it [changes](Problem::changes), of
+/// which it has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unknown {
+    /// Which shot.
+    pub shot: usize,
+    /// Which input.
+    pub quantity: Quantity,
+}
+
+/// Every input's value: those of the first shot, and of each change.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Point<D> {
+    pub(crate) shared: Values<D>,
+    pub(crate) changed: [D; MAX_CHANGES],
+}
+
 /// Weather at the shooter, from which the air is worked out. Unlike a fixed
 /// [`Atmosphere`], its parts can be unknowns.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,10 +299,13 @@ pub enum Subject<R> {
     Measure(Measure, Event<R>),
 }
 
-/// Something known about a problem: its subject has `value`, give or take
-/// `sigma` (1σ). A `sigma` of zero makes it exact.
+/// Something known about a problem: its subject, in one shot, has `value`,
+/// give or take `sigma` (1σ). A `sigma` of zero makes it exact.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fact<R> {
+    /// Which shot it is about: 0, the first, unless set with
+    /// [`in_shot`](Self::in_shot).
+    pub shot: usize,
     /// What it is about.
     pub subject: Subject<R>,
     /// The value, in the SI unit of the quantity or measure.
@@ -291,7 +318,18 @@ impl<R: Real> Fact<R> {
     /// An input known to within `sigma`.
     pub fn input(quantity: Quantity, value: R, sigma: R) -> Self {
         Self {
+            shot: 0,
             subject: Subject::Input(quantity),
+            value,
+            sigma,
+        }
+    }
+
+    /// A function of inputs known to within `sigma`.
+    pub fn derived(derived: Derived<R>, value: R, sigma: R) -> Self {
+        Self {
+            shot: 0,
+            subject: Subject::Derived(derived),
             value,
             sigma,
         }
@@ -306,6 +344,7 @@ impl<R: Real> Fact<R> {
     /// [typical uncertainty](Self::typical_sigma).
     pub fn measure(at: Event<R>, measure: Measure, value: R) -> Self {
         let mut fact = Self {
+            shot: 0,
             subject: Subject::Measure(measure, at),
             value,
             sigma: R::zero(),
@@ -353,6 +392,11 @@ impl<R: Real> Fact<R> {
             Measure::EnergyJ => self.value.abs() * c(DEFAULT_ENERGY_SIGMA_FRACTION),
             Measure::Mach => c(DEFAULT_MACH_SIGMA),
         }
+    }
+
+    /// The same fact about another shot.
+    pub fn in_shot(self, shot: usize) -> Self {
+        Self { shot, ..self }
     }
 
     /// The uncertainty the solver weighs it by: its own, or for an exact fact,
@@ -408,6 +452,10 @@ pub struct Problem<'a, R> {
     pub weather: Option<Weather<R>>,
     /// What is known.
     pub facts: &'a [Fact<R>],
+    /// Inputs that later shots change: each gets a value of its own in that
+    /// shot, and the shot shares every other input with the first. Shots are
+    /// numbered from 1, up to [`MAX_SHOTS`] - 1.
+    pub changes: &'a [Unknown],
     /// Projectile mass, needed only for energies. Without it, the problem
     /// has no [`Quantity::MassKg`].
     pub mass_kg: Option<R>,
@@ -472,6 +520,7 @@ impl<'a, R: Real> Problem<'a, R> {
             shot,
             weather: None,
             facts: &[],
+            changes: &[],
             mass_kg: None,
             altitude_m: None,
             arc: Arc::Low,
@@ -487,13 +536,52 @@ impl<'a, R: Real> Problem<'a, R> {
             .filter_map(|q| self.value(q).ok().map(|v| Fact::exact(q, v)))
     }
 
-    /// The inputs no exact fact fixes, in registry order, and how many.
-    pub fn unknowns(&self) -> ([Quantity; MAX_UNKNOWNS], usize) {
-        let mut out = [Quantity::MuzzleVelocityMps; MAX_UNKNOWNS];
+    /// The unknown that an input of `shot` is: that shot's own, if it
+    /// changes it, or else the first shot's.
+    pub fn owner(&self, shot: usize, quantity: Quantity) -> Unknown {
+        let own = Unknown { shot, quantity };
+        if shot > 0 && self.changes.contains(&own) {
+            own
+        } else {
+            Unknown { shot: 0, quantity }
+        }
+    }
+
+    /// The unknown a fact about an input is about.
+    pub(crate) fn about(&self, f: &Fact<R>) -> Option<Unknown> {
+        match f.subject {
+            Subject::Input(q) => Some(self.owner(f.shot, q)),
+            _ => None,
+        }
+    }
+
+    /// The unknown an exact fact fixes, if it fixes one.
+    pub(crate) fn fixed_by(&self, f: &Fact<R>) -> Option<Unknown> {
+        f.fixes().map(|q| self.owner(f.shot, q))
+    }
+
+    /// Number of shots: one more than the highest any change or fact names.
+    pub fn shot_count(&self) -> usize {
+        let changed = self.changes.iter().map(|c| c.shot);
+        let told = self.facts.iter().map(|f| f.shot);
+        changed.chain(told).max().unwrap_or(0) + 1
+    }
+
+    /// The inputs no exact fact fixes, and how many: the first shot's in
+    /// registry order, then the changes in order.
+    pub fn unknowns(&self) -> ([Unknown; MAX_UNKNOWNS], usize) {
+        let mut out = [Unknown {
+            shot: 0,
+            quantity: Quantity::MuzzleVelocityMps,
+        }; MAX_UNKNOWNS];
         let mut n = 0;
-        for q in ALL {
-            if self.value(q).is_ok() && !self.facts.iter().any(|f| f.fixes() == Some(q)) {
-                out[n] = q;
+        let shared = ALL
+            .into_iter()
+            .filter(|&q| self.value(q).is_ok())
+            .map(|quantity| Unknown { shot: 0, quantity });
+        for u in shared.chain(self.changes.iter().copied()) {
+            if n < MAX_UNKNOWNS && !self.facts.iter().any(|f| self.fixed_by(f) == Some(u)) {
+                out[n] = u;
                 n += 1;
             }
         }
@@ -503,16 +591,54 @@ impl<'a, R: Real> Problem<'a, R> {
     /// Where the search starts for each input: the first exact fact about
     /// it, then the first other fact, then the shot's value. Inputs the
     /// problem cannot have are NaN, and are never read.
-    pub(crate) fn start_values(&self) -> Values<R> {
-        let mut v = self.values();
-        for q in ALL {
+    pub(crate) fn start_point(&self) -> Point<R> {
+        let shared = self.values();
+        let mut point = Point {
+            shared,
+            changed: [R::zero(); MAX_CHANGES],
+        };
+        for (i, c) in self.changes.iter().take(MAX_CHANGES).enumerate() {
+            point.changed[i] = shared[c.quantity.index()];
+        }
+        let unknowns = ALL
+            .into_iter()
+            .map(|quantity| Unknown { shot: 0, quantity })
+            .chain(self.changes.iter().copied());
+        for u in unknowns {
             let about = |exact: bool| {
                 self.facts
                     .iter()
-                    .find(|f| f.subject == Subject::Input(q) && (f.sigma == R::zero()) == exact)
+                    .find(|f| self.about(f) == Some(u) && (f.sigma == R::zero()) == exact)
             };
             if let Some(f) = about(true).or(about(false)) {
-                v[q.index()] = f.value;
+                self.set(&mut point, u, f.value);
+            }
+        }
+        point
+    }
+
+    /// The value of an unknown at a point.
+    pub(crate) fn get<D: Copy>(&self, point: &Point<D>, u: Unknown) -> D {
+        match self.changes.iter().position(|&c| c == u) {
+            Some(i) if u.shot > 0 => point.changed[i],
+            _ => point.shared[u.quantity.index()],
+        }
+    }
+
+    /// Sets the value of an unknown at a point.
+    pub(crate) fn set<D: Copy>(&self, point: &mut Point<D>, u: Unknown, v: D) {
+        match self.changes.iter().position(|&c| c == u) {
+            Some(i) if u.shot > 0 => point.changed[i] = v,
+            _ => point.shared[u.quantity.index()] = v,
+        }
+    }
+
+    /// Every input's value in one shot.
+    pub(crate) fn shot_values<D: Copy>(&self, point: &Point<D>, shot: usize) -> Values<D> {
+        let mut v = point.shared;
+        for (i, c) in self.changes.iter().take(MAX_CHANGES).enumerate() {
+            if c.shot == shot {
+                v[c.quantity.index()] = point.changed[i];
             }
         }
         v
@@ -557,7 +683,7 @@ impl<'a, R: Real> Problem<'a, R> {
     pub fn model(&self, at: Event<R>, measure: Measure) -> Result<R, Error> {
         let mut out = [R::zero()];
         let f = Fact::measure(at, measure, R::zero());
-        self.evaluate(&self.start_values(), &[f], &mut out)?;
+        self.evaluate(&self.start_point(), &[f], &mut out)?;
         Ok(out[0])
     }
 
@@ -666,23 +792,42 @@ impl<'a, R: Real> Problem<'a, R> {
         })
     }
 
-    /// Model values of the subjects of `facts`, for the inputs in `values`.
+    /// Model values of the subjects of `facts`, for the inputs at `point`.
     pub(crate) fn evaluate<D: Real + From<R>>(
         &self,
+        point: &Point<D>,
+        facts: &[Fact<R>],
+        out: &mut [D],
+    ) -> Result<(), Error> {
+        for shot in 0..MAX_SHOTS {
+            if facts.iter().any(|f| f.shot == shot) {
+                let values = self.shot_values(point, shot);
+                self.evaluate_shot(&values, shot, facts, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`evaluate`](Self::evaluate) for the facts about one shot, whose
+    /// inputs are `values`.
+    fn evaluate_shot<D: Real + From<R>>(
+        &self,
         values: &Values<D>,
+        shot: usize,
         facts: &[Fact<R>],
         out: &mut [D],
     ) -> Result<(), Error> {
         let mut storage = Storage::new();
         self.fill(values, &mut storage)?;
-        let shot = self.assemble(values, &storage)?;
+        let shot_model = self.assemble(values, &storage)?;
         let mass = self.mass(values);
+        let here = |f: &Fact<R>| f.shot == shot;
 
         let at_distance = |f: &Fact<R>| f.place().and_then(|(_, at)| at.as_distance());
         // Distances can all be found in one pass, nearest first.
         let mut order = [0u8; MAX_FACTS];
         let mut count = 0;
-        for (i, f) in facts.iter().enumerate() {
+        for (i, f) in facts.iter().enumerate().filter(|(_, f)| here(f)) {
             match f.subject {
                 Subject::Input(q) => out[i] = values[q.index()],
                 Subject::Derived(d) => out[i] = d.value(values)?,
@@ -703,7 +848,7 @@ impl<'a, R: Real> Problem<'a, R> {
             }
         }
         if count > 0 {
-            let mut flight = shot.fly()?;
+            let mut flight = shot_model.fly()?;
             let mut last: Option<(R, Sample<D>)> = None;
             for &i in &order[..count] {
                 let d = distance(i);
@@ -719,11 +864,11 @@ impl<'a, R: Real> Problem<'a, R> {
             }
         }
         // Every other place gets a flight of its own.
-        for (i, f) in facts.iter().enumerate() {
+        for (i, f) in facts.iter().enumerate().filter(|(_, f)| here(f)) {
             if let Some((m, at)) = f.place()
                 && at.as_distance().is_none()
             {
-                let sample = shot.fly()?.advance_to(lift_event(at, mass)?)?;
+                let sample = shot_model.fly()?.advance_to(lift_event(at, mass)?)?;
                 out[i] = measure(&sample, m, mass)?;
             }
         }
@@ -775,6 +920,13 @@ impl<'a, R: Real> Problem<'a, R> {
             check(positive(f.weight_sigma()), name)?;
         }
         check(self.mass_kg.is_none_or(positive), "mass_kg")?;
+        check(self.changes.len() <= MAX_CHANGES, "too many changes")?;
+        for (i, c) in self.changes.iter().enumerate() {
+            check((1..MAX_SHOTS).contains(&c.shot), "shot")?;
+            check(!self.changes[..i].contains(c), "the same change twice")?;
+            self.value(c.quantity)?;
+        }
+        check(self.facts.iter().all(|f| f.shot < MAX_SHOTS), "shot")?;
         if let Some(w) = self.weather {
             w.atmosphere()?;
         }
