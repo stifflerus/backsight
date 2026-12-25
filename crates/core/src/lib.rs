@@ -35,8 +35,10 @@
 //!
 //! # Solving
 //!
-//! A [`Problem`] describes a shot by what is known. Here the zero and two
-//! observed drops are known, and the ballistic coefficient is not:
+//! A [`Problem`] describes a shot by what is known: a list of [`Fact`]s.
+//! Every input no exact fact fixes is unknown. Here the zero and two observed
+//! drops are known, along with everything but the elevation and the
+//! ballistic coefficient:
 //!
 //! ```
 //! use backsight_core::*;
@@ -45,33 +47,27 @@
 //! let mut shot = Shot::new(Drag::table(&G7, bc), 823.0_f64, Atmosphere::icao(0.0)?);
 //! shot.sight_height_m = 0.05;
 //!
-//! let observations = [
-//!     Observation::zero(units::yards(100.0)),
-//!     Observation::new(
-//!         Event::distance(units::yards(600.0)),
-//!         Measure::ElevationCorrectionRad,
-//!         units::mil(4.30),
-//!     ),
-//!     Observation::new(
-//!         Event::distance(units::yards(1000.0)),
-//!         Measure::ElevationCorrectionRad,
-//!         units::mil(9.25),
-//!     ),
-//! ];
-//! let unknowns = [
-//!     Unknown::new(Quantity::ElevationRad),
-//!     Unknown::new(Quantity::BallisticCoefficientKgM2),
+//! let at = |yards| Event::distance(units::yards(yards));
+//! let facts = [
+//!     Fact::exact(Quantity::MuzzleVelocityMps, 823.0),
+//!     Fact::exact(Quantity::SightHeightM, 0.05),
+//!     Fact::exact(Quantity::AzimuthRad, 0.0),
+//!     Fact::exact(Quantity::LookAngleRad, 0.0),
+//!     Fact::exact(Quantity::CrosswindMps, 0.0),
+//!     Fact::exact(Quantity::TailwindMps, 0.0),
+//!     Fact::measure(at(100.0), Measure::HeightM, 0.0),
+//!     Fact::measure(at(600.0), Measure::ElevationCorrectionRad, units::mil(4.30)),
+//!     Fact::measure(at(1000.0), Measure::ElevationCorrectionRad, units::mil(9.25)),
 //! ];
 //! let mut problem = Problem::new(shot);
-//! problem.observations = &observations;
-//! problem.unknowns = &unknowns;
+//! problem.facts = &facts;
 //!
 //! let solution = problem.solve()?;
 //! assert_eq!(solution.status(), Status::Overdetermined);
 //! let fitted = solution.estimate(Quantity::BallisticCoefficientKgM2).unwrap();
 //! let bc = BallisticCoefficient::from_kg_m2(fitted.value).lb_in2();
 //! assert!((0.29..0.31).contains(&bc));
-//! // Each drop defaults to ±0.1 mil, which gives BC to about ±2 %.
+//! // Each drop is known to its typical ±0.1 mil, which gives BC to about ±2 %.
 //! assert!(fitted.sigma / fitted.value < 0.03);
 //! # Ok::<(), Error>(())
 //! ```
@@ -95,11 +91,10 @@ pub use drag::{BallisticCoefficient, BcBand, Drag, DragTable, G1, G7};
 pub use dual::Dual;
 pub use error::{Error, Stopped};
 pub use flight::{Crossed, Direction, Event, Extent, Flight, RangeTable, Sample};
-pub use problem::{Arc, Measure, Observation, Problem, Quantity, Unknown, Weather};
+pub use problem::{Arc, Fact, Measure, Problem, Quantity, Subject, Weather};
 pub use real::Real;
 pub use shot::{Shot, WindSegment};
 pub use solve::{
-    Analysis, Constraint, Crossing, Crossings, Estimate, MISSED_SIGMAS, Prediction, Residual,
-    Solution, Status,
+    Analysis, Crossing, Crossings, Estimate, MISSED_SIGMAS, Prediction, Residual, Solution, Status,
 };
 pub use vec3::Vec3;

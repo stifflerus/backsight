@@ -1,28 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Turning merged facts into a problem for the solver.
 //!
-//! Every quantity in the registry is either given (fixed, or a prior if it
-//! has an uncertainty) or unknown. Unknowns need somewhere to start; the
-//! starting values here are never data.
+//! Every given value becomes a fact: exact, or with its uncertainty. Every
+//! observation becomes a fact about the trajectory. Each quantity no exact
+//! fact fixes is unknown, and needs somewhere to start; the starting values
+//! here are never data.
 use crate::input::{At, DragModel, Entry, Key, Observed, Source, Spec, polar_wind};
 use backsight_core::{
-    BallisticCoefficient, Drag, Event, G1, G7, Measure, Observation, Problem, Quantity, Shot,
-    Unknown, Weather, WindSegment,
+    BallisticCoefficient, Drag, Event, Fact, G1, G7, Measure, Problem, Quantity, Shot, Subject,
+    Weather, WindSegment,
 };
 
-pub const QUANTITIES: [Quantity; Quantity::COUNT] = [
-    Quantity::MuzzleVelocityMps,
-    Quantity::BallisticCoefficientKgM2,
-    Quantity::ElevationRad,
-    Quantity::AzimuthRad,
-    Quantity::SightHeightM,
-    Quantity::LookAngleRad,
-    Quantity::CrosswindMps,
-    Quantity::TailwindMps,
-    Quantity::TemperatureK,
-    Quantity::StationPressurePa,
-    Quantity::Humidity,
-];
+pub const QUANTITIES: [Quantity; Quantity::COUNT] = Quantity::ALL;
 
 /// Where a quantity starts when it is unknown.
 fn start(q: Quantity, drag: DragModel) -> f64 {
@@ -68,12 +57,14 @@ pub struct Given {
     pub source: Source,
 }
 
-/// What a constraint is, for reports.
+/// What a fact about the trajectory is, for reports.
 #[derive(Clone, Debug)]
 pub struct Label {
     pub observed: Observed,
     pub at: At,
     pub zero: bool,
+    /// No uncertainty was given, so the fact has the typical one.
+    pub default_sigma: bool,
     /// The fact as the user wrote it.
     pub text: String,
     pub source: Source,
@@ -86,8 +77,9 @@ pub struct Built {
     /// Whether the drag model was given, rather than assumed for `check`.
     pub drag_given: bool,
     pub given: Vec<Given>,
-    pub unknowns: Vec<Unknown<f64>>,
-    pub observations: Vec<Observation<f64>>,
+    /// Every fact: first those about the trajectory, one for each label,
+    /// then one for each given value, in the same order.
+    pub facts: Vec<Fact<f64>>,
     pub labels: Vec<Label>,
     pub mass_kg: Option<f64>,
     pub notes: Vec<String>,
@@ -337,20 +329,15 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
     };
     let mut values = [0.0; Quantity::COUNT];
     let mut given_list = Vec::new();
-    let mut unknowns = Vec::new();
+    let mut inputs = Vec::new();
     for (i, q) in QUANTITIES.into_iter().enumerate() {
         match given(spec, q)? {
             Some(g) => {
                 values[i] = g.value;
-                if let Some(sigma) = g.sigma {
-                    unknowns.push(Unknown::known(q, g.value, sigma));
-                }
+                inputs.push(Fact::input(q, g.value, g.sigma.unwrap_or(0.0)));
                 given_list.push(g);
             }
-            None => {
-                values[i] = start(q, drag);
-                unknowns.push(Unknown::new(q));
-            }
+            None => values[i] = start(q, drag),
         }
     }
 
@@ -370,7 +357,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         );
     }
 
-    let mut observations = Vec::new();
+    let mut observations: Vec<Fact<f64>> = Vec::new();
     let mut labels = Vec::new();
     if let Some(zero) = spec.given.get(&Key::Zero) {
         let d = zero.number().si;
@@ -381,11 +368,12 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
             if dropped {
                 continue;
             }
-            observations.push(Observation::new(Event::distance(d), measure, 0.0));
+            observations.push(Fact::measure(Event::distance(d), measure, 0.0));
             labels.push(Label {
                 observed,
                 at: At::DistanceM(d, crate::units::unit_of(&zero.text).unwrap_or("m")),
                 zero: true,
+                default_sigma: true,
                 text: format!("{} = \"{}\"", Key::Zero.path(), zero.text),
                 source: zero.source.clone(),
             });
@@ -403,13 +391,16 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
                 o.source
             ));
         }
-        let mut obs = Observation::new(event(o.at), measure(o.observed), o.value.si);
-        obs.sigma = o.value.sigma;
+        let mut obs = Fact::measure(event(o.at), measure(o.observed), o.value.si);
+        if let Some(sigma) = o.value.sigma {
+            obs.sigma = sigma;
+        }
         observations.push(obs);
         labels.push(Label {
             observed: o.observed,
             at: o.at,
             zero: false,
+            default_sigma: o.value.sigma.is_none(),
             text: format!("\"{}\"", o.text),
             source: o.source.clone(),
         });
@@ -422,8 +413,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         drag,
         drag_given,
         given: given_list,
-        unknowns,
-        observations,
+        facts: observations.into_iter().chain(inputs).collect(),
         labels,
         mass_kg: spec.given.get(&Key::Mass).map(|e| e.number().si),
         notes,
@@ -474,15 +464,38 @@ impl Built {
         }
         let mut p = Problem::new(shot);
         p.weather = Some(weather);
-        p.unknowns = &self.unknowns;
-        p.observations = &self.observations;
+        p.facts = &self.facts;
         p.mass_kg = self.mass_kg;
         p
     }
 
-    /// Whether unknown `i` is a free quantity rather than a prior.
-    pub fn is_open(&self, i: usize) -> bool {
-        self.unknowns[i].prior.is_none()
+    /// The facts about the trajectory, one for each label.
+    pub fn observations(&self) -> &[Fact<f64>] {
+        &self.facts[..self.labels.len()]
+    }
+
+    /// Adds a fact about the trajectory.
+    pub fn observe(&mut self, fact: Fact<f64>, label: Label) {
+        self.facts.insert(self.labels.len(), fact);
+        self.labels.push(label);
+    }
+
+    /// The given value a fact stands for, if it is not about the trajectory.
+    pub fn given_of(&self, fact: usize) -> Option<&Given> {
+        fact.checked_sub(self.labels.len())
+            .and_then(|i| self.given.get(i))
+    }
+
+    /// The unknown quantities, in the order the solver lists them.
+    pub fn unknowns(&self) -> Vec<Quantity> {
+        let (unknowns, n) = self.problem().unknowns();
+        unknowns[..n].to_vec()
+    }
+
+    /// Whether `q` is unknown with nothing known about it, rather than a
+    /// prior.
+    pub fn is_open(&self, q: Quantity) -> bool {
+        !self.facts.iter().any(|f| f.subject == Subject::Input(q))
     }
 
     /// The value a quantity has before solving: given, or where it starts.

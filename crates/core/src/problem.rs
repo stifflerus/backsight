@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Describing a problem by what is known: quantities, unknowns and observations.
+//! Describing a problem by what is known: a list of facts.
 //!
-//! The limits and default uncertainties used by the solver are constants here.
+//! A fact says that something, an input or a measure somewhere on the
+//! trajectory, has a value, give or take a 1σ uncertainty; an uncertainty of
+//! zero makes it exact. Every input no exact fact fixes is unknown.
+//!
+//! The limits and typical uncertainties are constants here.
 use crate::atmosphere::station_pressure;
 use crate::{
     Atmosphere, BallisticCoefficient, BcBand, Drag, Error, Event, Real, Sample, Shot, WindSegment,
@@ -9,33 +13,40 @@ use crate::{
 
 /// Most unknowns in one problem: every quantity in the registry.
 pub const MAX_UNKNOWNS: usize = Quantity::COUNT;
-/// Most observations in one problem.
+/// Most facts about the trajectory in one problem.
 pub const MAX_OBSERVATIONS: usize = 24;
+/// Most facts in one problem: those about the trajectory, and one about each
+/// input.
+pub const MAX_FACTS: usize = MAX_OBSERVATIONS + Quantity::COUNT;
+/// An exact fact that is not an input is met to this fraction of its
+/// typical uncertainty: far below anything measurable, yet still a number the
+/// solver can weigh.
+pub const EXACT_FRACTION: f64 = 1e-3;
 /// Most wind segments in a shot that is being solved.
 pub const MAX_WIND_SEGMENTS: usize = 8;
 /// Most BC bands in a shot that is being solved.
 pub const MAX_BC_BANDS: usize = 8;
 
-/// Default 1σ of an angle observation: 0.1 mil.
+/// Typical 1σ of an angle observation: 0.1 mil.
 pub const DEFAULT_ANGLE_SIGMA_RAD: f64 = 1e-4;
-/// Default 1σ of a height or windage observation at a known distance, per
+/// Typical 1σ of a height or windage observation at a known distance, per
 /// metre of distance: the same 0.1 mil, but never less than
 /// [`MIN_POSITION_SIGMA_M`].
 pub const DEFAULT_POSITION_SIGMA_PER_M: f64 = 1e-4;
-/// Smallest default 1σ of a height or windage at a known distance: 1 mm.
+/// Smallest typical 1σ of a height or windage at a known distance: 1 mm.
 pub const MIN_POSITION_SIGMA_M: f64 = 1e-3;
-/// Default 1σ of a height or windage at an event whose distance is not known
+/// Typical 1σ of a height or windage at an event whose distance is not known
 /// in advance: 1 cm.
 pub const DEFAULT_POSITION_SIGMA_M: f64 = 0.01;
-/// Default 1σ of a speed observation: 1 m/s, typical of a chronograph.
+/// Typical 1σ of a speed observation: 1 m/s, typical of a chronograph.
 pub const DEFAULT_SPEED_SIGMA_MPS: f64 = 1.0;
-/// Default 1σ of a time observation: 1 ms.
+/// Typical 1σ of a time observation: 1 ms.
 pub const DEFAULT_TIME_SIGMA_S: f64 = 1e-3;
-/// Default 1σ of a distance observation: 1 m.
+/// Typical 1σ of a distance observation: 1 m.
 pub const DEFAULT_DISTANCE_SIGMA_M: f64 = 1.0;
-/// Default 1σ of an energy observation, as a fraction of its value: 1 %.
+/// Typical 1σ of an energy observation, as a fraction of its value: 1 %.
 pub const DEFAULT_ENERGY_SIGMA_FRACTION: f64 = 0.01;
-/// Default 1σ of a Mach number observation: 0.01.
+/// Typical 1σ of a Mach number observation: 0.01.
 pub const DEFAULT_MACH_SIGMA: f64 = 0.01;
 
 /// A physical value that a problem can fix or solve for.
@@ -76,6 +87,10 @@ pub enum Quantity {
 impl Quantity {
     /// Number of quantities.
     pub const COUNT: usize = 11;
+
+    /// Every quantity, in registry order: the order of
+    /// [`Problem::unknowns`].
+    pub const ALL: [Quantity; Quantity::COUNT] = ALL;
 
     /// Its name, as used in error messages.
     pub fn name(self) -> &'static str {
@@ -170,60 +185,7 @@ impl<R: Real> Weather<R> {
     }
 }
 
-/// A quantity to solve for, or one known only to within an uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Unknown<R> {
-    /// What it is.
-    pub quantity: Quantity,
-    /// Where to start looking. If `None`: the prior's value if there is one,
-    /// otherwise the problem's current value. On the [high arc](Arc::High),
-    /// elevation instead starts from the steepest angle that reaches every
-    /// observation.
-    pub guess: Option<R>,
-    /// Lowest value allowed, on top of the quantity's valid range.
-    pub lower: Option<R>,
-    /// Highest value allowed, on top of the quantity's valid range.
-    pub upper: Option<R>,
-    /// What is already known about it, as (value, 1σ). This makes it a soft
-    /// constraint: the solver may move it, at a cost.
-    pub prior: Option<(R, R)>,
-}
-
-impl<R: Real> Unknown<R> {
-    /// A quantity about which nothing is known.
-    pub fn new(quantity: Quantity) -> Self {
-        Self {
-            quantity,
-            guess: None,
-            lower: None,
-            upper: None,
-            prior: None,
-        }
-    }
-
-    /// A quantity known to be `value`, with a 1σ uncertainty of `sigma`.
-    pub fn known(quantity: Quantity, value: R, sigma: R) -> Self {
-        Self {
-            prior: Some((value, sigma)),
-            ..Self::new(quantity)
-        }
-    }
-
-    /// Sets the starting value.
-    pub fn with_guess(mut self, guess: R) -> Self {
-        self.guess = Some(guess);
-        self
-    }
-
-    /// Limits the values the solver may try.
-    pub fn with_bounds(mut self, lower: R, upper: R) -> Self {
-        self.lower = Some(lower);
-        self.upper = Some(upper);
-        self
-    }
-}
-
-/// What is measured in an [`Observation`].
+/// What a fact about the trajectory measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
     /// Height above the line of sight.
@@ -252,52 +214,78 @@ pub enum Measure {
     Mach,
 }
 
-/// Something seen or measured at one point of the trajectory.
+/// What a fact is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Observation<R> {
-    /// Where on the trajectory.
-    pub at: Event<R>,
-    /// What was measured.
-    pub measure: Measure,
-    /// The measured value.
-    pub value: R,
-    /// Its 1σ uncertainty. `None` uses a default for the measure; see
-    /// [`default_sigma`](Self::default_sigma).
-    pub sigma: Option<R>,
+pub enum Subject<R> {
+    /// An input of the problem.
+    Input(Quantity),
+    /// A measure at one point of the trajectory.
+    Measure(Measure, Event<R>),
 }
 
-impl<R: Real> Observation<R> {
-    /// An observation with the default uncertainty.
-    pub fn new(at: Event<R>, measure: Measure, value: R) -> Self {
+/// Something known about a problem: its subject has `value`, give or take
+/// `sigma` (1σ). A `sigma` of zero makes it exact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fact<R> {
+    /// What it is about.
+    pub subject: Subject<R>,
+    /// The value, in the SI unit of the quantity or measure.
+    pub value: R,
+    /// Its 1σ uncertainty, in the same unit. Zero means exact.
+    pub sigma: R,
+}
+
+impl<R: Real> Fact<R> {
+    /// An input known to within `sigma`.
+    pub fn input(quantity: Quantity, value: R, sigma: R) -> Self {
         Self {
-            at,
-            measure,
+            subject: Subject::Input(quantity),
             value,
-            sigma: None,
+            sigma,
         }
     }
 
-    /// A zero: the projectile is on the line of sight at `distance_m`.
-    pub fn zero(distance_m: R) -> Self {
-        Self::new(Event::distance(distance_m), Measure::HeightM, R::zero())
+    /// An input known exactly.
+    pub fn exact(quantity: Quantity, value: R) -> Self {
+        Self::input(quantity, value, R::zero())
+    }
+
+    /// A measure at a point of the trajectory, with its
+    /// [typical uncertainty](Self::typical_sigma).
+    pub fn measure(at: Event<R>, measure: Measure, value: R) -> Self {
+        let mut fact = Self {
+            subject: Subject::Measure(measure, at),
+            value,
+            sigma: R::zero(),
+        };
+        fact.sigma = fact.typical_sigma();
+        fact
     }
 
     /// Sets the 1σ uncertainty.
     pub fn with_sigma(mut self, sigma: R) -> Self {
-        self.sigma = Some(sigma);
+        self.sigma = sigma;
         self
     }
 
-    /// The uncertainty used when none is given: 0.1 mil for angles; the same
-    /// angle times the distance for heights and windage at a distance (at
-    /// least 1 mm), or 1 cm at other events; 1 m/s, 1 ms, 1 m, and 1 % of an
-    /// energy, 0.01 of a Mach number. The constants are in this module.
-    pub fn default_sigma(&self) -> R {
+    /// A typical uncertainty for a measured value of this kind, for callers
+    /// that have none to give, and the scale on which exact facts are met:
+    /// 0.1 mil for angles; the same angle times the distance for heights and
+    /// windage at a distance (at least 1 mm), or 1 cm at other places; 1 m/s,
+    /// 1 ms, 1 m, 1 % of an energy, 0.01 of a Mach number. For an input, the
+    /// width of value that makes it
+    /// [too vague to rely on](Quantity::weak_sigma). The constants are in
+    /// this module.
+    pub fn typical_sigma(&self) -> R {
         let c = R::from_f64;
-        match self.measure {
-            Measure::HeightM | Measure::WindageM | Measure::RiseM => match self.at.as_distance() {
+        let (measure, at) = match self.subject {
+            Subject::Input(q) => return q.weak_sigma(self.value),
+            Subject::Measure(m, at) => (m, at),
+        };
+        match measure {
+            Measure::HeightM | Measure::WindageM | Measure::RiseM => match at.as_distance() {
                 Some(d) => (d.abs() * c(DEFAULT_POSITION_SIGMA_PER_M)).max(c(MIN_POSITION_SIGMA_M)),
-                _ => c(DEFAULT_POSITION_SIGMA_M),
+                None => c(DEFAULT_POSITION_SIGMA_M),
             },
             Measure::ElevationCorrectionRad | Measure::WindageCorrectionRad => {
                 c(DEFAULT_ANGLE_SIGMA_RAD)
@@ -310,9 +298,29 @@ impl<R: Real> Observation<R> {
         }
     }
 
-    /// The uncertainty in use: the given one, or the default.
-    pub fn sigma(&self) -> R {
-        self.sigma.unwrap_or_else(|| self.default_sigma())
+    /// The uncertainty the solver weighs it by: its own, or for an exact fact,
+    /// [`EXACT_FRACTION`] of the typical one.
+    pub fn weight_sigma(&self) -> R {
+        if self.sigma > R::zero() {
+            self.sigma
+        } else {
+            self.typical_sigma() * R::from_f64(EXACT_FRACTION)
+        }
+    }
+
+    /// Whether this is an exact fact about an input, which fixes it.
+    pub fn fixes(&self) -> Option<Quantity> {
+        match self.subject {
+            Subject::Input(q) if self.sigma == R::zero() => Some(q),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn place(&self) -> Option<(Measure, Event<R>)> {
+        match self.subject {
+            Subject::Measure(m, at) => Some((m, at)),
+            Subject::Input(_) => None,
+        }
     }
 }
 
@@ -329,23 +337,21 @@ pub enum Arc {
     High,
 }
 
-/// A ballistics problem: what is known, and what is to be found.
+/// A ballistics problem: a model and the facts known about it.
 ///
-/// The shot holds a value for every quantity. Each [`Unknown`] frees one of
-/// them, and the solver chooses its value to fit the observations.
+/// The shot holds a value for every input. An exact fact about an input
+/// fixes it at the fact's value; every other input is unknown, and the
+/// shot's value is only where the search starts.
 #[derive(Clone, Copy, Debug)]
 pub struct Problem<'a, R> {
-    /// The shot. Its values are the fixed quantities, and starting points for
-    /// unknown ones.
+    /// The shot. Its values are starting points for the unknowns.
     pub shot: Shot<'a, R>,
     /// If set, the air is worked out from this, replacing the shot's
     /// atmosphere, and its parts can be unknowns.
     pub weather: Option<Weather<R>>,
-    /// The quantities to solve for, each at most once.
-    pub unknowns: &'a [Unknown<R>],
-    /// What was seen.
-    pub observations: &'a [Observation<R>],
-    /// Projectile mass, needed only for energy observations.
+    /// What is known.
+    pub facts: &'a [Fact<R>],
+    /// Projectile mass, needed only for energies.
     pub mass_kg: Option<R>,
     /// Which arc to look for, where it matters.
     pub arc: Arc,
@@ -398,19 +404,59 @@ pub(crate) fn lift_event<R: Real, D: Real + From<R>>(
 }
 
 impl<'a, R: Real> Problem<'a, R> {
-    /// A problem with no unknowns or observations yet.
+    /// A problem with no facts yet.
     pub fn new(shot: Shot<'a, R>) -> Self {
         Self {
             shot,
             weather: None,
-            unknowns: &[],
-            observations: &[],
+            facts: &[],
             mass_kg: None,
             arc: Arc::Low,
         }
     }
 
-    /// The problem's current value of a quantity, or why it has none.
+    /// An exact fact for each input the problem has, at the shot's value,
+    /// leaving out `except`: the quick way to say that everything else is as
+    /// in the shot.
+    pub fn shot_facts<'e>(&'e self, except: &'e [Quantity]) -> impl Iterator<Item = Fact<R>> + 'e {
+        ALL.into_iter()
+            .filter(|q| !except.contains(q))
+            .filter_map(|q| self.value(q).ok().map(|v| Fact::exact(q, v)))
+    }
+
+    /// The inputs no exact fact fixes, in registry order, and how many.
+    pub fn unknowns(&self) -> ([Quantity; MAX_UNKNOWNS], usize) {
+        let mut out = [Quantity::MuzzleVelocityMps; MAX_UNKNOWNS];
+        let mut n = 0;
+        for q in ALL {
+            if self.value(q).is_ok() && !self.facts.iter().any(|f| f.fixes() == Some(q)) {
+                out[n] = q;
+                n += 1;
+            }
+        }
+        (out, n)
+    }
+
+    /// Where the search starts for each input: the first exact fact about
+    /// it, then the first other fact, then the shot's value. Inputs the
+    /// problem cannot have are NaN, and are never read.
+    pub(crate) fn start_values(&self) -> Values<R> {
+        let mut v = self.values();
+        for q in ALL {
+            let about = |exact: bool| {
+                self.facts
+                    .iter()
+                    .find(|f| f.subject == Subject::Input(q) && (f.sigma == R::zero()) == exact)
+            };
+            if let Some(f) = about(true).or(about(false)) {
+                v[q.index()] = f.value;
+            }
+        }
+        v
+    }
+
+    /// The problem's own value of a quantity, from the shot, or why it has
+    /// none.
     pub fn value(&self, quantity: Quantity) -> Result<R, Error> {
         let s = &self.shot;
         let weather = || self.weather.ok_or(Error::InvalidInput("weather"));
@@ -445,8 +491,8 @@ impl<'a, R: Real> Problem<'a, R> {
     /// problem's current value: no solving, and no uncertainty.
     pub fn model(&self, at: Event<R>, measure: Measure) -> Result<R, Error> {
         let mut out = [R::zero()];
-        let o = Observation::new(at, measure, R::zero());
-        self.evaluate(&self.values(), &[o], &mut out)?;
+        let f = Fact::measure(at, measure, R::zero());
+        self.evaluate(&self.start_values(), &[f], &mut out)?;
         Ok(out[0])
     }
 
@@ -555,11 +601,11 @@ impl<'a, R: Real> Problem<'a, R> {
         })
     }
 
-    /// Model values of `observations`, for the quantities in `values`.
+    /// Model values of the subjects of `facts`, for the inputs in `values`.
     pub(crate) fn evaluate<D: Real + From<R>>(
         &self,
         values: &Values<D>,
-        observations: &[Observation<R>],
+        facts: &[Fact<R>],
         out: &mut [D],
     ) -> Result<(), Error> {
         let mut storage = Storage::new();
@@ -567,21 +613,21 @@ impl<'a, R: Real> Problem<'a, R> {
         let shot = self.assemble(values, &storage)?;
         let mass = self.mass_kg.map(D::from);
 
+        let at_distance = |f: &Fact<R>| f.place().and_then(|(_, at)| at.as_distance());
         // Distances can all be found in one pass, nearest first.
-        let mut order = [0u8; MAX_OBSERVATIONS];
+        let mut order = [0u8; MAX_FACTS];
         let mut count = 0;
-        for (i, o) in observations.iter().enumerate() {
-            if o.at.as_distance().is_some() {
-                order[count] = i as u8;
-                count += 1;
+        for (i, f) in facts.iter().enumerate() {
+            match f.subject {
+                Subject::Input(q) => out[i] = values[q.index()],
+                Subject::Measure(..) if at_distance(f).is_some() => {
+                    order[count] = i as u8;
+                    count += 1;
+                }
+                Subject::Measure(..) => {}
             }
         }
-        let distance = |i: u8| {
-            observations[i as usize]
-                .at
-                .as_distance()
-                .unwrap_or(R::zero())
-        };
+        let distance = |i: u8| at_distance(&facts[i as usize]).unwrap_or(R::zero());
         // Insertion sort: tiny, stable and needs no allocation.
         for i in 1..count {
             let mut j = i;
@@ -600,15 +646,19 @@ impl<'a, R: Real> Problem<'a, R> {
                     _ => flight.advance_to(Event::distance(D::from(d)))?,
                 };
                 last = Some((d, sample));
-                let o = &observations[i as usize];
-                out[i as usize] = measure(&sample, o.measure, mass)?;
+                let (m, _) = facts[i as usize]
+                    .place()
+                    .expect("only measures are ordered");
+                out[i as usize] = measure(&sample, m, mass)?;
             }
         }
-        // Everything else gets a flight of its own.
-        for (i, o) in observations.iter().enumerate() {
-            if o.at.as_distance().is_none() {
-                let sample = shot.fly()?.advance_to(lift_event(o.at, mass)?)?;
-                out[i] = measure(&sample, o.measure, mass)?;
+        // Every other place gets a flight of its own.
+        for (i, f) in facts.iter().enumerate() {
+            if let Some((m, at)) = f.place()
+                && at.as_distance().is_none()
+            {
+                let sample = shot.fly()?.advance_to(lift_event(at, mass)?)?;
+                out[i] = measure(&sample, m, mass)?;
             }
         }
         Ok(())
@@ -624,35 +674,28 @@ impl<'a, R: Real> Problem<'a, R> {
             }
         };
         let positive = |s: R| s.is_finite() && s > R::zero();
-        check(self.unknowns.len() <= MAX_UNKNOWNS, "too many unknowns")?;
+        check(self.facts.len() <= MAX_FACTS, "too many facts")?;
         check(
-            self.observations.len() <= MAX_OBSERVATIONS,
-            "too many observations",
+            self.facts.iter().filter(|f| f.place().is_some()).count() <= MAX_OBSERVATIONS,
+            "too many facts about the trajectory",
         )?;
-        for (i, u) in self.unknowns.iter().enumerate() {
-            let name = u.quantity.name();
-            self.value(u.quantity)?;
-            check(
-                self.unknowns[..i].iter().all(|o| o.quantity != u.quantity),
-                "unknown listed twice",
-            )?;
-            for bound in [u.guess, u.lower, u.upper].into_iter().flatten() {
-                check(bound.is_finite(), name)?;
-            }
-            if let (Some(lo), Some(hi)) = (u.lower, u.upper) {
-                check(lo < hi, name)?;
-            }
-            if let Some((value, sigma)) = u.prior {
-                check(value.is_finite() && positive(sigma), name)?;
-            }
-        }
-        for o in self.observations {
-            check(o.value.is_finite(), "observation value")?;
-            check(positive(o.sigma()), "observation sigma")?;
-            let energy_at = matches!(o.at, Event::Crossing(Measure::EnergyJ, ..));
-            if o.measure == Measure::EnergyJ || energy_at {
-                check(self.mass_kg.is_some_and(positive), "mass_kg")?;
-            }
+        for f in self.facts {
+            let name = match f.subject {
+                Subject::Input(q) => {
+                    self.value(q)?;
+                    q.name()
+                }
+                Subject::Measure(m, at) => {
+                    let energy_at = matches!(at, Event::Crossing(Measure::EnergyJ, ..));
+                    if m == Measure::EnergyJ || energy_at {
+                        check(self.mass_kg.is_some_and(positive), "mass_kg")?;
+                    }
+                    "fact"
+                }
+            };
+            check(f.value.is_finite(), name)?;
+            check(f.sigma.is_finite() && f.sigma >= R::zero(), name)?;
+            check(positive(f.weight_sigma()), name)?;
         }
         if let Some(w) = self.weather {
             w.atmosphere()?;

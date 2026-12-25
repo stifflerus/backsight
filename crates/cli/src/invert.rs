@@ -15,15 +15,10 @@ use crate::commands::{Plan, changes};
 use crate::input::{self, Key, Source};
 use crate::report::{self, describe_at};
 use crate::units::{plain, to_unit};
-use backsight_core::{Error, Observation, Quantity, Solution, Status};
+use backsight_core::{Error, Fact, Quantity, Solution, Status};
 
 /// Points in the scan of an input's range.
 const SCAN: usize = 64;
-
-/// How much tighter than its default uncertainty the condition is held:
-/// tight enough to be exact, loose enough to keep the solver well
-/// conditioned.
-const EXACT: f64 = 1e-3;
 
 /// The values to try for a quantity, across its valid range.
 fn grid(q: Quantity) -> Vec<f64> {
@@ -71,20 +66,22 @@ pub fn answer(
         .retain(|s| s.split_once('=').map_or(s.as_str(), |(k, _)| k).trim() != key.path());
     let spec = input::gather(&inputs.files, &changes(&inputs, &plan))?;
     let mut built = build::build(&spec)?;
-    let mut exact = Observation::new(event(at), measure(condition.observed), condition.value);
-    exact.sigma = Some(exact.default_sigma() * EXACT);
-    built.observations.push(exact);
-    built.labels.push(Label {
-        observed: condition.observed,
-        at,
-        zero: false,
-        text: format!("\"{}\"", ask.text),
-        source: Source::Flag("--ask".into()),
-    });
+    let exact = Fact::measure(event(at), measure(condition.observed), condition.value);
+    built.observe(
+        exact.with_sigma(0.0),
+        Label {
+            observed: condition.observed,
+            at,
+            zero: false,
+            default_sigma: false,
+            text: format!("\"{}\"", ask.text),
+            source: Source::Flag("--ask".into()),
+        },
+    );
     let index = built
-        .unknowns
+        .unknowns()
         .iter()
-        .position(|u| u.quantity == q)
+        .position(|&u| u == q)
         .expect("the key was freed");
 
     // Scan the key's range, with everything else as solved.
@@ -167,7 +164,7 @@ pub fn answer(
         }
         let held = (a + b) / 2.0;
         let mut attempt = built.clone();
-        attempt.unknowns[index].guess = Some(held);
+        attempt.set_value(q, held);
         let solution = match attempt.problem().solve() {
             Ok(s) => s,
             Err(Error::NoSolution(why)) => {
