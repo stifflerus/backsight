@@ -176,6 +176,50 @@ fn fact_lines_replace_drop_and_ask() {
 }
 
 #[test]
+fn two_facts_about_one_input_both_count() {
+    let d = dir("combine", &[("rifle.facts", RIFLE), ("load.facts", LOAD)]);
+    let velocity = |extra: &[&str]| {
+        let r = run(&d, &args(&["solve"], extra));
+        assert!(r.ok, "{}", r.err);
+        fact(&r.out, "load.velocity").0.to_string()
+    };
+    // Two chronograph strings, 2700 and 2600 fps at ±20 each: halfway.
+    let both = velocity(&[
+        "--fact",
+        "load.velocity := 2700fps +- 20",
+        "--fact",
+        "load.velocity = 2600fps +- 20",
+    ]);
+    assert_eq!(both, "2650fps");
+    // Two exact values that differ can't both be met.
+    let r = run(
+        &d,
+        &args(
+            &["solve"],
+            &[
+                "--fact",
+                "load.velocity := 2700fps +-0",
+                "--fact",
+                "load.velocity = 2600fps +-0",
+            ],
+        ),
+    );
+    assert!(!r.ok && r.err.starts_with("error: unmet\n"), "{}", r.err);
+    // The model is chosen once.
+    let r = run(&d, &args(&["solve"], &["--fact", "load.drag = G1"]));
+    assert!(r.err.contains("load.drag is given twice"), "{}", r.err);
+    // What solve prints reads back in as facts.
+    let r = run(&d, &args(&["solve"], &[]));
+    std::fs::write(d.join("solved.facts"), &r.out).unwrap();
+    let again = run(&d, &args(&["solve"], &["solved.facts"]));
+    assert!(again.ok, "{}", again.err);
+    assert_eq!(
+        number_of(&again.out, "load.bc"),
+        number_of(&r.out, "load.bc")
+    );
+}
+
+#[test]
 fn bc_is_recovered_from_drops() {
     let t = truth();
     let day = format!(
@@ -327,7 +371,7 @@ fn check_counts_what_is_free() {
 }
 
 #[test]
-fn facts_given_twice_are_errors() {
+fn facts_given_twice_count_twice() {
     let weather = "# weather\nweather.temperature = 41 F\nweather.station_pressure = 25.1 inHg\n";
     let sea = "weather.sea_level_pressure = 30.0 inHg\nweather.altitude = 1000 ft\n";
     let d = dir(
@@ -342,7 +386,7 @@ fn facts_given_twice_are_errors() {
     let r = run(
         &d,
         &[
-            "check",
+            "solve",
             "rifle.facts",
             "load.facts",
             "zero.facts",
@@ -350,14 +394,10 @@ fn facts_given_twice_are_errors() {
             "@icao",
         ],
     );
-    assert!(!r.ok);
+    // Both temperatures count, and the exact one from @icao wins, so the
+    // other is not met.
     assert!(
-        r.err.contains("weather.temperature is given twice"),
-        "{}",
-        r.err
-    );
-    assert!(
-        r.err.contains("(w.facts:2)") && r.err.contains("(@icao)"),
+        !r.ok && r.err.contains("unmet: temperature \"41 F\" (w.facts:2)"),
         "{}",
         r.err
     );
@@ -1003,7 +1043,8 @@ fn std_is_the_three_presets() {
             "@icao",
         ],
     );
-    assert!(!r.ok && r.err.contains("(@std)"), "{}", r.err);
+    // The same exact facts twice agree.
+    assert!(r.ok && r.out.contains("Free         0"), "{}", r.err);
 }
 
 #[test]

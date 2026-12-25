@@ -153,13 +153,19 @@ fn entry_given(
 /// direction, is worked out from them.
 fn given(spec: &Spec, q: Quantity) -> Result<(Vec<Given>, Option<f64>), String> {
     let g = &spec.given;
+    // Every fact about the key counts; the first says where to start.
     let direct = |key: Key, sign: f64| {
-        g.get(&key).map(|e| {
-            let v = e.number();
-            let sigma = v.sigma.map(f64::abs);
-            let default = default_sigma(key, v.si);
-            let given = entry_given(Subject::Input(q), q, e, sign * v.si, sigma, default);
-            (vec![given], Some(sign * v.si))
+        g.get(&key).map(|first| {
+            let facts = std::iter::once(first)
+                .chain(spec.more.iter().filter(|e| e.key == key))
+                .map(|e| {
+                    let v = e.number();
+                    let sigma = v.sigma.map(f64::abs);
+                    let default = default_sigma(key, v.si);
+                    entry_given(Subject::Input(q), q, e, sign * v.si, sigma, default)
+                })
+                .collect();
+            (facts, Some(sign * first.number().si))
         })
     };
     let none = (Vec::new(), None);
@@ -353,7 +359,8 @@ fn limit_in(si: f64, unit: &str) -> String {
 /// Refuses any given value outside what the core accepts, naming the key,
 /// where it was given and the range allowed, in the units it was written in.
 pub fn check_limits(spec: &Spec) -> Result<(), String> {
-    for (key, e) in &spec.given {
+    for e in spec.given.values().chain(&spec.more) {
+        let key = &e.key;
         let (Some((lo, hi, lo_ok)), crate::input::Parsed::Number(v)) = (limits(*key), &e.value)
         else {
             continue;

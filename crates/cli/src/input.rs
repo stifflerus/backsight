@@ -132,6 +132,22 @@ impl Key {
         }
     }
 
+    /// Whether two facts about it both count. The model and the things
+    /// given another way (a wind by speed and direction, a sea-level
+    /// pressure) take one each.
+    pub fn combines(self) -> bool {
+        !matches!(
+            self,
+            Key::Drag
+                | Key::Step
+                | Key::MaxTime
+                | Key::WindSpeed
+                | Key::WindFrom
+                | Key::SeaLevelPressure
+                | Key::Altitude
+        )
+    }
+
     /// Whether an uncertainty is meaningful on it.
     fn takes_sigma(self) -> bool {
         !matches!(self, Key::Step | Key::MaxTime)
@@ -488,7 +504,10 @@ pub fn split_shot(text: &str) -> (Option<&str>, &str) {
 /// Everything known, after merging.
 #[derive(Clone, Debug, Default)]
 pub struct Spec {
+    /// The first fact about each key.
     pub given: BTreeMap<Key, Entry>,
+    /// Any later facts about a key already given, which count as well.
+    pub more: Vec<Entry>,
     pub observations: Vec<ObservationIn>,
     /// The shots after the first, numbered from 1 in this order.
     pub shots: Vec<ShotIn>,
@@ -632,10 +651,16 @@ pub fn observation(
     })
 }
 
-/// Adds a fact about a key. Two facts about one key, or the same thing
-/// given two ways, are refused.
+/// Adds a fact about a key. A second fact about an input the solver can
+/// find counts as well, as two measurements do; two facts about the model
+/// (the drag table, step or time limit), or the same thing given two ways,
+/// are refused.
 pub fn add(spec: &mut Spec, entry: Entry) -> Result<(), String> {
     if let Some(old) = spec.given.get(&entry.key) {
+        if entry.key.combines() {
+            spec.more.push(entry);
+            return Ok(());
+        }
         return Err(format!(
             "{} is given twice:\n  {}\n  {}",
             entry.key.path(),
@@ -661,6 +686,7 @@ pub fn replace(spec: &mut Spec, entry: Entry) -> Result<(), String> {
     if matches!(key, Key::WindFromRight | Key::WindHead) {
         split_polar_wind(&mut spec.given)?;
     }
+    spec.more.retain(|e| e.key != key);
     for k in std::iter::once(key).chain(rivals(key).iter().copied()) {
         if let Some(old) = spec.given.remove(&k) {
             spec.notes.push(format!(
@@ -712,7 +738,9 @@ fn keys_of(spec: &mut Spec, path: &str) -> Result<Vec<Key>, String> {
 /// what the solver can find becomes unknown.
 pub fn drop_keys(spec: &mut Spec, path: &str) -> Result<(), String> {
     let mut removed = false;
-    for k in keys_of(spec, path)? {
+    let keys = keys_of(spec, path)?;
+    spec.more.retain(|e| !keys.contains(&e.key));
+    for k in keys {
         if let Some(old) = spec.given.remove(&k) {
             spec.notes
                 .push(format!("dropped {path} (was {})", describe(&old)));
@@ -980,7 +1008,7 @@ mod tests {
     #[test]
     fn groups_cases_and_clashes() {
         // Presets ignore case, as units do.
-        assert!(with(&["@STD", "@Icao"], &[]).is_err());
+        assert!(with(&["@STD", "@Icao"], &[]).is_ok());
         assert!(with(&["@STD"], &[]).is_ok());
         // drop weather drops every part of it the solver can find.
         let spec = with(&["@std"], &["drop weather"]).unwrap();
