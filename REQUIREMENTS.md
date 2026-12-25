@@ -27,7 +27,7 @@ Most calculators run one way, from inputs to a drop table, with special-purpose 
 
 **Why a problem needs several shots.** A rifle zeroed at 30 °C and fired at -5 °C is two shots: they share the BC, sight height and bore-to-sight angle, but not the weather. The same structure lets data from several range days be fitted together.
 
-**A zero is only a constraint.** "Zeroed at 100 yd" means launch elevation is unknown and the bullet's height relative to the line of sight is 0 at 100 yd.
+**A zero is only a constraint.** "Zeroed at 100 yd" means launch elevation is unknown and the bullet's height relative to the line of sight is 0 at 100 yd. It belongs to a rifle with one load, so it is a fact like any other observation, not a property of the rifle.
 
 ## 3. Use cases
 

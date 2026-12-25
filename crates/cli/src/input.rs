@@ -39,7 +39,6 @@ impl fmt::Display for Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     SightHeight,
-    Zero,
     Elevation,
     Azimuth,
     Drag,
@@ -68,9 +67,8 @@ pub enum Kind {
     Direction,
 }
 
-pub const KEYS: [Key; 20] = [
+pub const KEYS: [Key; 19] = [
     Key::SightHeight,
-    Key::Zero,
     Key::Elevation,
     Key::Azimuth,
     Key::Drag,
@@ -95,7 +93,6 @@ impl Key {
     pub fn path(self) -> &'static str {
         match self {
             Key::SightHeight => "rifle.sight_height",
-            Key::Zero => "rifle.zero",
             Key::Elevation => "rifle.elevation",
             Key::Azimuth => "rifle.azimuth",
             Key::Drag => "load.drag",
@@ -123,7 +120,7 @@ impl Key {
 
     pub fn kind(self) -> Kind {
         match self {
-            Key::SightHeight | Key::Zero | Key::Altitude | Key::Step => Kind::Number(Dim::Length),
+            Key::SightHeight | Key::Altitude | Key::Step => Kind::Number(Dim::Length),
             Key::Elevation | Key::Azimuth | Key::LookAngle => Kind::Number(Dim::Angle),
             Key::Drag => Kind::Drag,
             Key::Bc => Kind::Number(Dim::Bc),
@@ -150,12 +147,12 @@ impl Key {
 
     /// Whether the solver can find it: only those can be `--free`.
     pub fn solvable(self) -> bool {
-        !matches!(self, Key::Zero | Key::Drag | Key::Step | Key::MaxTime)
+        !matches!(self, Key::Drag | Key::Step | Key::MaxTime)
     }
 
     /// Whether an uncertainty is meaningful on it.
     fn takes_sigma(self) -> bool {
-        !matches!(self, Key::Zero | Key::Step | Key::MaxTime)
+        !matches!(self, Key::Step | Key::MaxTime)
     }
 }
 
@@ -510,9 +507,6 @@ pub struct Spec {
     pub observations: Vec<ObservationIn>,
     /// The shots after the first, numbered from 1 in this order.
     pub shots: Vec<ShotIn>,
-    /// Parts of `rifle.zero` removed with `--drop`.
-    pub drop_zero_height: bool,
-    pub drop_zero_windage: bool,
     /// What the command line changed, for the report.
     pub notes: Vec<String>,
 }
@@ -535,7 +529,6 @@ struct FileIn {
 #[serde(deny_unknown_fields)]
 struct RifleIn {
     sight_height: V,
-    zero: V,
     elevation: V,
     azimuth: V,
 }
@@ -720,7 +713,6 @@ fn read_contents(
     }
     if let Some(r) = &file.rifle {
         add!(Key::SightHeight, r.sight_height);
-        add!(Key::Zero, r.zero);
         add!(Key::Elevation, r.elevation);
         add!(Key::Azimuth, r.azimuth);
     }
@@ -1111,39 +1103,20 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
 
     for path in drop {
         let path = path.trim();
-        let (height, windage) = match path {
-            "rifle.zero" => (true, true),
-            "rifle.zero.height" => (true, false),
-            "rifle.zero.windage" => (false, true),
-            _ => {
-                let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
-                if overridden.contains(&key) {
-                    return Err(format!("{path} is both --set and --drop"));
-                }
-                if freed.contains(&key) {
-                    return Err(format!("{path} is both --free and --drop"));
-                }
-                match spec.given.remove(&key) {
-                    Some(old) => spec
-                        .notes
-                        .push(format!("dropped     {path} (was {})", describe(&old))),
-                    None => spec.notes.push(format!(
-                        "note        {path} was not given, so there is nothing to drop"
-                    )),
-                }
-                continue;
-            }
-        };
-        match spec.given.get(&Key::Zero) {
-            None => spec
+        let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
+        if overridden.contains(&key) {
+            return Err(format!("{path} is both --set and --drop"));
+        }
+        if freed.contains(&key) {
+            return Err(format!("{path} is both --free and --drop"));
+        }
+        match spec.given.remove(&key) {
+            Some(old) => spec
                 .notes
-                .push("note        rifle.zero was not given, so there is nothing to drop".into()),
-            Some(zero) => {
-                spec.drop_zero_height |= height;
-                spec.drop_zero_windage |= windage;
-                spec.notes
-                    .push(format!("dropped     {path} (was {})", describe(zero)));
-            }
+                .push(format!("dropped     {path} (was {})", describe(&old))),
+            None => spec.notes.push(format!(
+                "note        {path} was not given, so there is nothing to drop"
+            )),
         }
     }
 

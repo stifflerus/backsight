@@ -1,0 +1,6 @@
+# A zero at 100 yd: where this rifle and load hit the point of aim.
+# A zero belongs to a rifle with one load, so it is a file of its own.
+[[observe]]
+at     = "100yd"
+height = "0in"
+right  = "0in"

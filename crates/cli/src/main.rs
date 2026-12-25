@@ -69,7 +69,7 @@ pub struct Inputs {
     /// Make a given fact unknown, e.g. --free load.bc (or --free wind)
     #[arg(long = "free", value_name = "KEY")]
     pub free: Vec<String>,
-    /// Remove a fact or constraint, e.g. --drop rifle.zero.height
+    /// Remove a given value, e.g. --drop rifle.elevation
     #[arg(long = "drop", value_name = "KEY")]
     pub drop: Vec<String>,
     /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
