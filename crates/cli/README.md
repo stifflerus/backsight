@@ -39,8 +39,9 @@ Options for every command but `presets`:
 | `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
 | `--units imperial\|metric` | Units for results (default imperial). |
+| `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
-| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an inconsistent or weakly determined fit, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
+| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: a fit that misses some of the facts or is weakly determined, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
 
 Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
 
@@ -57,7 +58,9 @@ Options for `table`:
 | `--range 100yd..1000yd` | Distances. A unit given once covers both ends: `100..1000yd`. |
 | `--step 50yd` | Distance between rows. Without it: 100 yd (or m), or a tenth of `--range`. |
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
-| `--csv` | CSV, with an uncertainty column after each value. |
+| `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
+
+A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV, and so does the warning that a fit misses some of the facts or is weakly determined.
 
 ### Measures and places
 
@@ -115,6 +118,12 @@ What to dial at 650 yd, with today's temperature instead of the preset's:
 backsight dope tikka.toml eldm-140.toml @std --at 650yd --set weather.temperature=28F
 ```
 
+Angles are in moa with imperial units and mil with metric; for a mil scope with yards, add `--angle mil`:
+
+```bash
+backsight dope tikka.toml eldm-140.toml @std --at 650yd --angle mil
+```
+
 Repeat `--at` for a block per distance, in the order given:
 
 ```bash
@@ -137,7 +146,7 @@ Zeroed at 100 yd (tikka.toml:4)
   So the bullet may only touch the line, or not reach it at all.
   Where it crosses is not well defined. A farther zero gives clear crossings.
 
-Moved to 200 yd: dial up 0.47 mil  ±0.10   (1.6 moa)
+Moved to 200 yd: dial up 1.6 moa  ±0.3   (0.47 mil)
   near zero       37 yd  ±3
   far zero       200 yd  ±16
   highest point  120 yd  ±7    1.8 in above the line of sight
@@ -250,3 +259,16 @@ Free             what would fix it
   BC             give load.bc, or observe at more distances
   head/tailwind  give a wind, use @calm, or observe windage
 ```
+
+When no answer is found, every fact that is not met is listed, with what the bullet did instead in the same quantity:
+
+```
+error: no answer found: the first trajectory tried does not meet
+  "distance 900yd at mach 5" (--observe)
+    mach: from 2.43 down to 0.42, in 30 s of flight (settings.max_time)
+  A longer time limit or different starting values might.
+```
+
+This does not mean that there is no answer. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. If the first trajectory gets to every place but the solver ends up somewhere that does not fit, the message says "the closest fit from this starting point" and lists what that fit misses, including any value given with an uncertainty that it had to move too far. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer.
+
+With more facts than unknowns, a fit that misses some of them is printed as a result, headed `Does not fit`, with the same list. Then either a fact is wrong, or another starting point would fit them all. One wrong fact pulls the fit away from the right ones too, so start with the one furthest off.

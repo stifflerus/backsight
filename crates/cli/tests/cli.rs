@@ -90,6 +90,8 @@ fn table_matches_the_core_library() {
             "200..1000yd",
             "--step",
             "400yd",
+            "--angle",
+            "mil",
         ],
     );
     assert!(r.ok, "{}", r.err);
@@ -393,7 +395,7 @@ fn mistakes_point_at_the_line() {
 }
 
 #[test]
-fn a_misread_observation_is_inconsistent() {
+fn a_misread_observation_is_listed_as_not_met() {
     let t = truth();
     let mut day = String::new();
     for (yards, extra) in [(300.0, 0.0), (500.0, 0.0), (700.0, 2.0), (900.0, 0.0)] {
@@ -426,7 +428,12 @@ fn a_misread_observation_is_inconsistent() {
     );
     assert!(r.ok, "{}", r.err);
     assert!(
-        r.out.contains("Inconsistent") && r.out.contains("elevation at 700 yd (day.toml:"),
+        r.out
+            .contains("\nDoes not fit: 6 constraints, 3 unknowns\n")
+            && r.out.contains("Check the one furthest off first")
+            && r.out
+                .lines()
+                .any(|l| l.contains("mil +- 0.05 at 700 yd\" (day.toml:")),
         "{}",
         r.out
     );
@@ -518,7 +525,14 @@ fn zero_crossings_match_the_core_library() {
     assert!(number_after(moved, "far zero") == 200.0, "{moved}");
     // The 100 yd zero barely clears the line of sight, and says so.
     assert!(r.out.contains("may not exist"), "{}", r.out);
+    assert!(r.out.contains("dial up 1.6 moa"), "{}", r.out);
+    assert!(r.out.contains("(0.47 mil)"), "{}", r.out);
+    let r = run(
+        &d,
+        &args(&["zero"], &["--move", "200 yd", "--units", "metric"]),
+    );
     assert!(r.out.contains("dial up 0.47 mil"), "{}", r.out);
+    assert!(r.out.contains("(1.6 moa)"), "{}", r.out);
 }
 
 #[test]
@@ -544,42 +558,288 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
     let there = s.at_distance(units::yards(100.0)).unwrap();
     assert!((there.position_m.y - units::inches(at_100)).abs() < units::inches(0.1));
     assert!(at_100 > 0.0 && at_100 <= 4.0, "{}", r.out);
-
-    // The explained command gives the same answers.
-    let e = run(&d, &args(&["mpbr"], &["--vital", "8 in", "--explain"]));
-    let words = shell_words(&e.out);
-    assert_eq!(&words[..2], ["backsight", "solve"]);
-    let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
-    let r = run(&d, &words);
-    assert!(r.ok, "{}", r.err);
-    assert_eq!(number_after(&r.out, "distance at the far zero"), zero_yd);
-    assert_eq!(
-        number_after(&r.out, "distance at falling to -4 in"),
-        mpbr_yd
-    );
-    assert_eq!(number_after(&r.out, "height at 100 yd"), at_100);
 }
 
-#[test]
-fn every_recipe_explains_itself() {
-    let d = dir("explain", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
-    for (head, tail) in [
-        (vec!["dope"], vec!["--at", "650 yd"]),
-        (vec!["zero"], vec!["--move", "200 yd"]),
-        (vec!["events"], vec![]),
-        (
-            vec!["fit", "velocity"],
-            vec!["--observe", "velocity 2600 fps at 100 yd"],
-        ),
-    ] {
-        let e = run(&d, &args(&head, &[&tail[..], &["--explain"]].concat()));
-        assert!(e.ok, "{head:?}: {}", e.err);
-        for line in e.out.lines() {
+/// The cells of a line of aligned output, split where two or more spaces
+/// are: `["up", "4.42 mil", "±0.12", "15.2 moa"]`.
+fn cells(line: &str) -> Vec<&str> {
+    line.split("  ")
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// The rows of the `answers` section of `solve`'s output, as cells.
+fn answers(out: &str) -> Vec<Vec<&str>> {
+    let start = out
+        .lines()
+        .position(|l| l.trim() == "answers")
+        .unwrap_or_else(|| panic!("no answers in\n{out}"));
+    out.lines()
+        .skip(start + 1)
+        .take_while(|l| !l.trim().is_empty())
+        .map(cells)
+        .collect()
+}
+
+/// The answer to `label` given in `unit`: its value with the unit, and its ±.
+fn answer<'a>(answers: &[Vec<&'a str>], label: &str, unit: &str) -> (&'a str, Option<&'a str>) {
+    let row = answers
+        .iter()
+        .find(|r| r[0] == label && r[1].rsplit(' ').next() == Some(unit))
+        .unwrap_or_else(|| panic!("no answer {label:?} in {unit} among {answers:?}"));
+    (row[1], row.get(2).copied())
+}
+
+/// The row of a recipe's output whose first cell is `label`.
+fn row<'a>(out: &'a str, label: &str) -> Vec<&'a str> {
+    out.lines()
+        .map(cells)
+        .find(|c| c.first() == Some(&label))
+        .unwrap_or_else(|| panic!("no row {label:?} in\n{out}"))
+}
+
+/// Asserts that a recipe's row shows the same value, unit and ± as the
+/// `solve` answer it stands for.
+fn same_as_answer(row: &[&str], answers: &[Vec<&str>], label: &str) {
+    let unit = row[1].rsplit(' ').next().unwrap();
+    let (value, sigma) = answer(answers, label, unit);
+    assert_eq!(row[1], value, "{row:?} against {label:?}");
+    assert_eq!(row.get(2).copied(), sigma, "{row:?} against {label:?}");
+}
+
+/// Asserts that `shown` (such as "0.04 in") is `answered` (such as "0.0 in")
+/// to the precision of `answered`.
+fn same_to_precision(shown: &str, answered: &str) {
+    let (a, unit) = shown.split_once(' ').unwrap();
+    let (b, unit_b) = answered.split_once(' ').unwrap();
+    assert_eq!(unit, unit_b, "{shown:?} against {answered:?}");
+    let places = b.split_once('.').map_or(0, |(_, f)| f.len());
+    let half_step = 0.5 * 10f64.powi(-(places as i32));
+    let (a, b): (f64, f64) = (a.parse().unwrap(), b.parse().unwrap());
+    assert!(
+        (a - b).abs() <= half_step + 1e-9,
+        "{shown:?} against {answered:?}"
+    );
+}
+
+/// Runs a recipe, then each `solve` command its `--explain` prints.
+fn recipe_and_explained(d: &PathBuf, args: &[&str]) -> (String, Vec<String>) {
+    let r = run(d, args);
+    assert!(r.ok, "{args:?}: {}", r.err);
+    let e = run(d, &[args, &["--explain"]].concat());
+    assert!(e.ok, "{args:?} --explain: {}", e.err);
+    let solved = e
+        .out
+        .lines()
+        .map(|line| {
             let words = shell_words(line);
             assert_eq!(&words[..2], ["backsight", "solve"], "{line}");
             let words: Vec<&str> = words[1..].iter().map(String::as_str).collect();
-            let r = run(&d, &words);
-            assert!(r.ok, "{line}: {}", r.err);
+            let s = run(d, &words);
+            assert!(s.ok, "{line}: {}", s.err);
+            s.out
+        })
+        .collect();
+    (r.out, solved)
+}
+
+/// The fit's status line, such as "Determined: 3 constraints, ...".
+fn status_line(out: &str) -> &str {
+    out.lines()
+        .find(|l| l.contains(" constraints, "))
+        .unwrap_or_else(|| panic!("no status line in\n{out}"))
+}
+
+/// Asserts that what a recipe says it changed, and its status line, are what
+/// `solve` says for the explained command.
+fn same_changes_and_status(recipe: &str, solved: &str) {
+    for line in recipe.lines() {
+        if ["dropped ", "freed ", "overridden "]
+            .iter()
+            .any(|p| line.starts_with(p))
+        {
+            assert!(solved.contains(line), "{line:?} not in\n{solved}");
+        }
+    }
+    assert_eq!(status_line(recipe), status_line(solved));
+}
+
+/// Checks the near zero, far zero and highest point rows that `zero` and
+/// `events` share against the answers to the crossing questions.
+fn same_crossings(section: &str, a: &[Vec<&str>]) {
+    let near = row(section, "near zero");
+    if near.get(2) == Some(&"may not exist; see below") {
+        // Shown without its ±, which is meaningless here; see the note.
+        let unit = near[1].rsplit(' ').next().unwrap();
+        assert_eq!(near[1], answer(a, "distance at the near zero", unit).0);
+    } else {
+        same_as_answer(&near, a, "distance at the near zero");
+    }
+    same_as_answer(&row(section, "far zero"), a, "distance at the far zero");
+    let top = row(section, "highest point");
+    same_as_answer(&top, a, "distance at the highest point");
+    let height = top[3].trim_end_matches(" above the line of sight");
+    let unit = height.rsplit(' ').next().unwrap();
+    same_to_precision(height, answer(a, "height at the highest point", unit).0);
+}
+
+/// Every number a recipe prints is the answer `solve` gives to the question
+/// it asked, in the same unit and with the same ±, so that the command
+/// `--explain` prints is a faithful starting point. The recipes label their
+/// rows in their own words, so each is matched to its question here.
+#[test]
+fn every_recipe_agrees_with_its_explained_solve() {
+    let d = dir("explain", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    // The angle unit each shows first, and the one beside it.
+    for (system, angle, other) in [
+        (&[][..], "moa", "mil"),
+        (&["--units", "metric"][..], "mil", "moa"),
+        (&["--angle", "mil"][..], "mil", "moa"),
+    ] {
+        // dope: one block per distance, with up/down and right/left signs.
+        for zero in ["100 yd", "300 yd"] {
+            let set = format!("rifle.zero={zero}");
+            let tail = [&["--at", "650 yd", "--at", "150 yd", "--set", &set], system].concat();
+            let (out, solved) = recipe_and_explained(&d, &args(&["dope"], &tail));
+            let [solved] = &solved[..] else {
+                panic!("{solved:?}")
+            };
+            same_changes_and_status(&out, solved);
+            let a = answers(solved);
+            for (i, at) in ["650 yd", "150 yd"].iter().enumerate() {
+                let block = out.split(&format!("\n{at}\n")).nth(1).unwrap();
+                let block = block.split("\n\n").next().unwrap();
+                let lines: Vec<Vec<&str>> = block.lines().map(cells).collect();
+                assert_eq!(lines.len(), 6, "{block}");
+                for (rows, measure, ways) in [
+                    (&lines[0], "elevation", ["up", "down"]),
+                    (&lines[1], "windage", ["right", "left"]),
+                ] {
+                    let label = format!("{measure} at {at}");
+                    let (first, sigma) = answer(&a, &label, angle);
+                    let negative = first.starts_with('-');
+                    assert_eq!(rows[0], ways[usize::from(negative)], "{rows:?} {first}");
+                    assert_eq!(rows[1], first.trim_start_matches('-'), "{rows:?}");
+                    assert_eq!(rows.get(2).copied(), sigma, "{rows:?}");
+                    let second = answer(&a, &label, other).0;
+                    assert_eq!(rows[3], second.trim_start_matches('-'), "{rows:?}");
+                    if i == 1 && zero == "300 yd" && measure == "elevation" {
+                        assert_eq!(rows[0], "down", "a far zero means dialling down near");
+                    }
+                }
+                for r in &lines[2..] {
+                    same_as_answer(r, &a, &format!("{} at {at}", r[0]));
+                }
+            }
+        }
+
+        // zero: the current zero, and the moved one from a second solve.
+        let tail = [&["--move", "200 yd"], system].concat();
+        let (out, solved) = recipe_and_explained(&d, &args(&["zero"], &tail));
+        let [first, second] = &solved[..] else {
+            panic!("{solved:?}")
+        };
+        same_changes_and_status(&out, first);
+        let (now, moved) = out.split_once("\nMoved to ").unwrap();
+        let a = answers(first);
+        same_crossings(now, &a);
+        let dial = moved.lines().next().unwrap();
+        let dial = dial.split_once(": dial ").unwrap().1;
+        let words: Vec<&str> = dial.split_whitespace().collect();
+        let (dialled, sigma) = answer(&a, "elevation at 200 yd", angle);
+        assert_eq!(
+            words[0],
+            if dialled.starts_with('-') {
+                "down"
+            } else {
+                "up"
+            }
+        );
+        assert_eq!(
+            format!("{} {}", words[1], words[2]),
+            dialled.trim_start_matches('-')
+        );
+        assert_eq!(Some(words[3]), sigma);
+        let beside = answer(&a, "elevation at 200 yd", other).0;
+        assert_eq!(format!("{} {}", words[4], words[5]), format!("({beside})"));
+        same_crossings(moved, &answers(second));
+
+        // mpbr: with the muzzle inside the zone, and with it below.
+        for (vital, half) in [("8 in", "4 in"), ("3 in", "1.5 in"), ("20 cm", "10 cm")] {
+            let tail = [&["--vital", vital], system].concat();
+            let (out, solved) = recipe_and_explained(&d, &args(&["mpbr"], &tail));
+            let [solved] = &solved[..] else {
+                panic!("{solved:?}")
+            };
+            same_changes_and_status(&out, solved);
+            let a = answers(solved);
+            same_as_answer(&row(&out, "zero at"), &a, "distance at the far zero");
+            same_as_answer(&row(&out, "near zero"), &a, "distance at the near zero");
+            same_as_answer(
+                &row(&out, "highest point"),
+                &a,
+                "distance at the highest point",
+            );
+            let near = row(&out, "near limit");
+            if near[1] == "muzzle" {
+                assert_eq!(a.len(), 5, "{a:?}");
+            } else {
+                same_as_answer(&near, &a, &format!("distance at rising to -{half}"));
+            }
+            // The range to sight in at follows --units.
+            let sight_in = if system.contains(&"metric") {
+                "100 m"
+            } else {
+                "100 yd"
+            };
+            same_as_answer(
+                &row(&out, &format!("at {sight_in}")),
+                &a,
+                &format!("height at {sight_in}"),
+            );
+            same_as_answer(
+                &row(&out, "MPBR"),
+                &a,
+                &format!("distance at falling to -{half}"),
+            );
+        }
+
+        // events: the crossings, then transonic and subsonic with their times.
+        let (out, solved) = recipe_and_explained(&d, &args(&["events"], system));
+        let [solved] = &solved[..] else {
+            panic!("{solved:?}")
+        };
+        same_changes_and_status(&out, solved);
+        let a = answers(solved);
+        same_crossings(&out, &a);
+        for (label, mach) in [
+            ("transonic (mach 1.2)", "mach 1.2"),
+            ("subsonic (mach 1.0)", "mach 1"),
+        ] {
+            let r = row(&out, label);
+            same_as_answer(&r, &a, &format!("distance at {mach}"));
+            let time = r[3].trim_start_matches("after ");
+            assert_eq!(time, answer(&a, &format!("time at {mach}"), "s").0, "{r:?}");
+        }
+
+        // fit: solve's own report, with the fitted value repeated after it.
+        for (what, name, seen) in [
+            ("velocity", "muzzle velocity", "velocity 2600 fps at 100 yd"),
+            ("bc", "BC", "elevation 4.5 mil at 650 yd"),
+        ] {
+            let tail = [&["--observe", seen], system].concat();
+            let (out, solved) = recipe_and_explained(&d, &args(&["fit", what], &tail));
+            let [solved] = &solved[..] else {
+                panic!("{solved:?}")
+            };
+            let fitted = out
+                .strip_prefix(solved.as_str())
+                .unwrap_or_else(|| panic!("fit {what}:\n{out}\nis not\n{solved}"));
+            let fitted = fitted.trim().strip_prefix("fitted ").unwrap().trim();
+            let rest = fitted.strip_prefix(name).unwrap().lines().next().unwrap();
+            let estimate = row(solved, name);
+            assert_eq!(cells(rest), &estimate[1..3], "{fitted}");
         }
     }
 }
@@ -587,13 +847,35 @@ fn every_recipe_explains_itself() {
 #[test]
 fn dope_matches_the_core_library() {
     let d = dir("dope", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
-    let r = run(&d, &args(&["dope"], &["--at", "650 yd", "--at", "1000 yd"]));
-    assert!(r.ok, "{}", r.err);
     let t = truth();
-    for (yards, block) in [(650.0, "650 yd"), (1000.0, "1000 yd")] {
-        let at = &r.out[r.out.find(&format!("\n{block}\n")).unwrap() + 1..];
-        let up = number_after(at, "up");
-        assert!((up - drop_mil(&t, yards)).abs() < 0.006, "{up} at {yards}");
+    let moa_per_mil = 10.8 / std::f64::consts::PI;
+    // Angles follow --units (moa with imperial, mil with metric) unless
+    // --angle says otherwise.
+    for (extra, scale, tolerance, unit) in [
+        (&[][..], moa_per_mil, 0.051, "moa"),
+        (&["--units", "metric"][..], 1.0, 0.006, "mil"),
+        (&["--angle", "mil"][..], 1.0, 0.006, "mil"),
+        (
+            &["--units", "metric", "--angle", "moa"][..],
+            moa_per_mil,
+            0.051,
+            "moa",
+        ),
+    ] {
+        let at = [&["--at", "650 yd", "--at", "1000 yd"][..], extra].concat();
+        let r = run(&d, &args(&["dope"], &at));
+        assert!(r.ok, "{}", r.err);
+        for (yards, block) in [(650.0, "650 yd"), (1000.0, "1000 yd")] {
+            let at = &r.out[r.out.find(&format!("\n{block}\n")).unwrap() + 1..];
+            let up = number_after(at, "up");
+            let want = drop_mil(&t, yards) * scale;
+            assert!((up - want).abs() < tolerance, "{up} at {yards}\n{}", r.out);
+            let line = at
+                .lines()
+                .find(|l| l.trim_start().starts_with("up"))
+                .unwrap();
+            assert!(line.contains(&format!(" {unit} ")), "{line}");
+        }
     }
 }
 
@@ -754,7 +1036,7 @@ fn values_need_no_space_before_the_unit() {
         tight,
         table(&["--range", "100 yd..300 yd", "--step", "100 yd"])
     );
-    assert_eq!(tight, table(&["--range", "100..300yd", "--step", "100"]));
+    assert_eq!(tight, table(&["--range", "100..300yd", "--step", "100yd"]));
     assert_eq!(tight.lines().count(), 4, "{tight}");
     // Without --step, a tenth of the range.
     assert_eq!(table(&["--range", "100yd..200yd"]).lines().count(), 12);

@@ -227,7 +227,17 @@ fn other_measures_can_be_asked_where_a_condition_holds() {
     let out_of_elevation = solutions(&r.block("distance where elevation = 30 mil, rising"))[0];
     assert!(out_of_elevation > 1500.0, "{out_of_elevation}");
     // A Mach number now has an uncertainty.
-    assert!(r.out.contains("mach at 1000 yd  1.30 ±0.01"), "{}", r.out);
+    // Its ± sits in the uncertainty column, as other answers' do.
+    let mach = r
+        .out
+        .lines()
+        .find(|l| l.contains("mach at 1000 yd"))
+        .unwrap();
+    assert!(
+        mach.contains("1.30") && mach.ends_with("±0.01"),
+        "{}",
+        r.out
+    );
 }
 
 #[test]
@@ -282,7 +292,7 @@ fn an_inverse_question_matches_free_and_observe() {
 #[test]
 fn an_inverse_question_for_elevation_moves_the_zero() {
     let asked = std_solve(&["--ask", "rifle.elevation mil where height=0in at 250yd"]).ok();
-    let moved = std_solve(&["--set", "rifle.zero=250yd"]).ok();
+    let moved = std_solve(&["--set", "rifle.zero=250yd", "--angle", "mil"]).ok();
     let found =
         solutions(&asked.block("rifle.elevation where height = 0 in at 250 yd: 1 solution"));
     close(found[0], moved.number("elevation"), 0.01);

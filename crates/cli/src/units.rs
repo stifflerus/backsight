@@ -421,9 +421,10 @@ pub fn shown(text: &str) -> String {
 }
 
 /// Parses a range of distances, `"100yd..1000yd"`, and a step, `"100yd"`.
-/// A unit given once applies to the numbers without one, so `"100..1000yd"`
-/// and a bare step work too. Without a step, the range is cut in tenths.
-/// Returns (start, end, step) in metres.
+/// A unit given once in the range applies to its other end, so
+/// `"100..1000yd"` works too; the step, an option of its own, needs its own
+/// unit, as every other distance option does. Without a step, the range is
+/// cut in tenths. Returns (start, end, step) in metres.
 pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), String> {
     if range.contains("step") {
         return Err(format!(
@@ -436,8 +437,14 @@ pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), S
     if end.trim_start().starts_with('.') || end.contains("..") {
         return Err(malformed());
     }
-    let mut parts = vec![start, end];
-    parts.extend(step);
+    let step = match step {
+        Some(s) => Some(parse(s, Dim::Length).map_err(|e| format!("--step: {e}"))?),
+        None => None,
+    };
+    if step.is_some_and(|s| s.sigma.is_some()) {
+        return Err("--step cannot have an uncertainty".into());
+    }
+    let parts = vec![start, end];
     let mut shared = None;
     for p in &parts {
         let (_, u) = number_and_unit(p)?;
@@ -453,8 +460,8 @@ pub fn parse_range(range: &str, step: Option<&str>) -> Result<(f64, f64, f64), S
         out.push(parse(&format!("{n}{u}"), Dim::Length)?.si);
     }
     let (a, b) = (out[0], out[1]);
-    let s = match out.get(2) {
-        Some(&s) => s,
+    let s = match step {
+        Some(s) => s.si,
         None if b > a => (b - a) / 10.0,
         None => 1.0,
     };
@@ -578,7 +585,7 @@ mod tests {
         close(parse_direction("3 o'clock").unwrap(), PI / 2.0);
         close(parse_direction("12 oclock").unwrap(), 2.0 * PI);
         close(parse_direction("90 deg").unwrap(), PI / 2.0);
-        let (a, b, s) = parse_range("100..1000yd", Some("100")).unwrap();
+        let (a, b, s) = parse_range("100..1000yd", Some("100yd")).unwrap();
         close(a, 91.44);
         close(b, 914.4);
         close(s, 91.44);
@@ -636,5 +643,19 @@ mod tests {
         assert!(e.contains("must run upward"), "{e}");
         // A decimal end is still fine.
         close(parse_range("0..0.5yd", None).unwrap().1, 0.4572);
+    }
+
+    #[test]
+    fn a_bare_step_is_refused() {
+        // The step is an option of its own and needs its own unit, though
+        // one end of the range may borrow the other's.
+        let e = parse_range("100..1000yd", Some("250")).unwrap_err();
+        assert!(e.starts_with("--step:") && e.contains("has no unit"), "{e}");
+        let e = parse_range("100..1000yd", Some("250mph")).unwrap_err();
+        assert!(e.contains("is a speed"), "{e}");
+        let e = parse_range("100..1000yd", Some("50yd+-1yd")).unwrap_err();
+        assert!(e.contains("uncertainty"), "{e}");
+        close(parse_range("100..1000yd", Some("50m")).unwrap().2, 50.0);
+        close(parse_range("100..1000yd", Some("50yd")).unwrap().2, 45.72);
     }
 }

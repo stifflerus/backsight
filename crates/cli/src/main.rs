@@ -17,7 +17,7 @@ mod report;
 mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use report::{Column, System};
+use report::{Angle, Column, System, Units};
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
@@ -75,11 +75,21 @@ pub struct Inputs {
     #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
     pub observe: Vec<String>,
     /// Units for results: imperial or metric
-    #[arg(long, value_enum, default_value_t = System::Imperial, hide_possible_values = true)]
-    pub units: System,
-    /// Exit 3 if a fit is inconsistent or weak, or check finds free unknowns
+    #[arg(long, value_enum, default_value_t = Units::Imperial, hide_possible_values = true)]
+    pub units: Units,
+    /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
+    #[arg(long, value_enum, hide_possible_values = true)]
+    pub angle: Option<Angle>,
+    /// Exit 3 if a fit misses a fact or is weak, or check finds free unknowns
     #[arg(long)]
     pub strict: bool,
+}
+
+impl Inputs {
+    /// The units to show results in.
+    pub fn system(&self) -> System {
+        System::new(self.units, self.angle)
+    }
 }
 
 /// Inputs for a command that is a recipe on `solve`.
@@ -178,7 +188,7 @@ fn presets() -> String {
 }
 
 fn table(args: TableArgs) -> Result<String, String> {
-    let system = args.inputs.units;
+    let system = args.inputs.system();
     let unit = system.distance();
     let range = match &args.range {
         Some(r) => units::parse_range(r, args.step.as_deref())?,
@@ -199,12 +209,25 @@ fn table(args: TableArgs) -> Result<String, String> {
         if run.built.mass_kg.is_none() && columns.iter().any(Column::needs_mass) {
             return Err("the energy column needs load.mass".into());
         }
-        let table = report::table(system, run.solution, &columns, range, args.csv)?;
+        let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;
         if args.csv {
-            Ok(table)
-        } else {
-            Ok(report::table_summary(run.spec, run.built, run.solution) + &table)
+            // Beside the CSV, not in it, so that the CSV stays readable.
+            if commands::fails_check(run.solution.status()) {
+                eprintln!(
+                    "warning: {}",
+                    report::status_line(system, run.built, run.solution)
+                );
+            }
+            if let Some(note) = note {
+                eprintln!("note: {note}");
+            }
+            return Ok(table);
         }
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution) + &table;
+        if let Some(note) = note {
+            out += &format!("\n  {note}\n");
+        }
+        Ok(out)
     })
 }
 
@@ -215,7 +238,10 @@ fn run(cli: Cli) -> Result<String, String> {
             let changes = commands::changes(&inputs, &commands::Plan::default());
             let spec = input::gather(&inputs.files, &changes)?;
             let built = build::build_for_check(&spec)?;
-            let analysis = built.problem().analyse().map_err(report::error)?;
+            let analysis = built
+                .problem()
+                .analyse()
+                .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
             if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
                 commands::fail_check();
             }
@@ -226,7 +252,7 @@ fn run(cli: Cli) -> Result<String, String> {
                 asks: args.ask.clone(),
                 ..Default::default()
             };
-            let system = args.inputs.units;
+            let system = args.inputs.system();
             commands::solved(&args.inputs, &plan, |run| {
                 Ok(report::solve(system, run.spec, run.built, run.solution)
                     + &report::answers(&run.answers))

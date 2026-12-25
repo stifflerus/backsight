@@ -78,6 +78,7 @@ pub fn answer(
         observed: condition.observed,
         at,
         zero: false,
+        text: format!("\"{}\"", ask.text),
         source: Source::Flag("--ask".into()),
     });
     let index = built

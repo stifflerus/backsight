@@ -201,6 +201,14 @@ fn u6_low_and_high_arcs() {
     p.observations = &obs;
     p.arc = Arc::Low;
     assert_eq!(p.solve().err(), Some(Error::Unreachable));
+    // The closest it got says what is missed, and by how much.
+    let closest = p.closest().unwrap();
+    assert_eq!(closest.status(), Status::Inconsistent);
+    let missed = closest.worst().unwrap();
+    assert_eq!(missed.constraint, Constraint::Observation(0));
+    let height = closest.shot().unwrap().at_distance(1000.0).unwrap();
+    close(height.position_m.y, 5000.0 + missed.misfit, 1e-3);
+    assert!(missed.misfit < -1000.0, "{}", missed.misfit);
 }
 
 #[test]
@@ -725,4 +733,46 @@ fn crossings_carry_uncertainty_and_agree_with_predictions() {
             complete: false
         }
     );
+}
+
+#[test]
+fn mach_predictions_carry_an_uncertainty() {
+    // Velocity known to ±5 m/s and BC to ±3 %: the Mach number at 1000 yd is
+    // uncertain by however much those move it.
+    let (sv, sb) = (5.0, 0.03 * BC);
+    let obs = [Observation::zero(units::yards(100.0))];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::known(Quantity::MuzzleVelocityMps, 823.0, sv),
+        Unknown::known(Quantity::BallisticCoefficientKgM2, BC, sb),
+    ];
+    let mut p = Problem::new(truth());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    let at = Event::Distance(units::yards(1000.0));
+    let mach = sol.predict(at, Measure::Mach).unwrap();
+    // The value is the forward model's.
+    let forward = sol
+        .shot()
+        .unwrap()
+        .at_distance(units::yards(1000.0))
+        .unwrap();
+    close(mach.value, forward.mach, 1e-9);
+    // The σ matches finite differences, with the elevation rezeroed each time.
+    let mach_with = |v: f64, bc: f64| {
+        let mut s = truth::<f64>();
+        s.muzzle_velocity_mps = v;
+        s.drag = Drag::table(&G7, BallisticCoefficient::from_kg_m2(bc));
+        s.elevation_rad = s.zero_elevation(units::yards(100.0), 0.0).unwrap();
+        s.at_distance(units::yards(1000.0)).unwrap().mach
+    };
+    let dv = (mach_with(823.0 + 0.5, BC) - mach_with(823.0 - 0.5, BC)) / 1.0;
+    let db = (mach_with(823.0, BC * 1.005) - mach_with(823.0, BC * 0.995)) / (0.01 * BC);
+    let expected = (dv * sv).hypot(db * sb);
+    assert!(expected > 0.005, "{expected}");
+    rel(mach.sigma, expected, 0.02);
+    // An observed Mach number defaults to ±0.01.
+    let o = Observation::new(at, Measure::Mach, 1.3);
+    close(o.sigma(), problem::DEFAULT_MACH_SIGMA, 0.0);
 }

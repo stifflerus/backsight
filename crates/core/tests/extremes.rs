@@ -395,3 +395,178 @@ fn predictions_past_the_end_are_not_reached() {
         );
     }
 }
+
+#[test]
+fn tight_data_that_cannot_all_be_true_is_inconsistent_not_unsettled() {
+    // The same speed, to a thousandth of a foot per second, from 10 to 220 yd:
+    // no bullet holds its speed like that, so no fit can come close.
+    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    for i in 1..=22 {
+        obs.push(
+            Observation::new(
+                Event::Distance(units::yards(10.0 * i as f64)),
+                Measure::SpeedMps,
+                units::feet_per_second(2600.0),
+            )
+            .with_sigma(units::feet_per_second(0.001)),
+        );
+    }
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    let mut p = Problem::new(zeroed());
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Inconsistent);
+    // The worst misfit is an end of the run, by far more than INCONSISTENT_SIGMAS.
+    let worst = sol.worst().unwrap();
+    assert!(
+        matches!(worst.constraint, Constraint::Observation(1 | 22)),
+        "{:?}",
+        worst.constraint
+    );
+    assert!(worst.normalized().abs() > 1e4, "{}", worst.normalized());
+    // The fitted velocity matches the middle of the run, near 2600 fps there.
+    let mid = sol
+        .predict(Event::Distance(units::yards(115.0)), Measure::SpeedMps)
+        .unwrap()
+        .value;
+    close(
+        mid,
+        units::feet_per_second(2600.0),
+        units::feet_per_second(5.0),
+    );
+}
+
+/// Solves `unknowns` from `obs`, starting from `start`.
+fn solve_from<'a>(
+    start: Shot<'static, f64>,
+    obs: &'a [Observation<f64>],
+    unknowns: &'a [Unknown<f64>],
+) -> Solution<'a, f64> {
+    let mut p = Problem::new(start);
+    p.observations = obs;
+    p.unknowns = unknowns;
+    p.solve().unwrap()
+}
+
+#[test]
+fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
+    let obs = |yards: f64| {
+        [Observation::zero(units::yards(yards)).with_sigma(units::inches(0.0036 * yards))]
+    };
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    // Elevation alone is determined at 2000 yd.
+    let far = obs(2000.0);
+    let sol = solve_from(load(), &far, &unknowns[..1]);
+    assert_eq!(sol.status(), Status::Determined);
+    let mil = units::to_mil(sol.estimates()[0].value);
+    assert!((30.0..45.0).contains(&mil), "{mil}");
+    // At 5000 yd, a 15 fps uncertainty in velocity makes elevation weak.
+    let prior = [
+        Observation::zero(units::yards(5000.0)).with_sigma(units::inches(18.0)),
+        Observation::new(
+            Event::Distance(0.0),
+            Measure::SpeedMps,
+            load().muzzle_velocity_mps,
+        )
+        .with_sigma(units::feet_per_second(15.0)),
+    ];
+    let sol = solve_from(load(), &prior, &unknowns);
+    assert_eq!(sol.status(), Status::WeaklyDetermined);
+    assert!(sol.estimates()[0].weak);
+}
+
+#[test]
+fn observations_at_the_muzzle_fix_sight_height_and_velocity() {
+    let truth = load();
+    let obs = [
+        Observation::zero(units::yards(100.0)),
+        Observation::new(
+            Event::Distance(0.0),
+            Measure::HeightM,
+            -truth.sight_height_m,
+        ),
+        Observation::new(
+            Event::Distance(0.0),
+            Measure::SpeedMps,
+            units::feet_per_second(2700.0),
+        ),
+    ];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::SightHeightM),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    let mut start = load();
+    start.sight_height_m = 0.02;
+    let sol = solve_from(start, &obs, &unknowns);
+    close(sol.estimates()[1].value, truth.sight_height_m, 1e-9);
+    close(
+        sol.estimates()[2].value,
+        units::feet_per_second(2700.0),
+        1e-6,
+    );
+}
+
+#[test]
+fn bc_and_velocity_from_a_time_and_a_speed_downrange() {
+    let truth = zeroed();
+    let at = units::yards(700.0);
+    let p = truth.at_distance(at).unwrap();
+    let obs = [
+        Observation::zero(units::yards(100.0)),
+        Observation::new(Event::Distance(at), Measure::TimeS, p.time_s),
+        Observation::new(Event::Distance(at), Measure::SpeedMps, p.speed_mps()),
+    ];
+    let unknowns = [
+        Unknown::new(Quantity::ElevationRad),
+        Unknown::new(Quantity::BallisticCoefficientKgM2),
+        Unknown::new(Quantity::MuzzleVelocityMps),
+    ];
+    let mut start = zeroed();
+    start.muzzle_velocity_mps = 800.0;
+    start.drag = Drag::table(&G7, BallisticCoefficient::from_lb_in2(0.25));
+    let sol = solve_from(start, &obs, &unknowns);
+    assert_eq!(sol.status(), Status::Determined);
+    close(
+        sol.estimates()[1].value,
+        BallisticCoefficient::from_lb_in2(0.315).kg_m2(),
+        1e-3,
+    );
+    close(sol.estimates()[2].value, truth.muzzle_velocity_mps, 1e-4);
+}
+
+#[test]
+fn temperature_from_a_long_range_drop() {
+    // Hotter air is thinner: less drop at 1000 yd. One drop finds it.
+    let hot = Weather::from_sea_level_pressure(101_325.0, 0.0, 308.15, 0.0).unwrap();
+    let mut truth = zeroed();
+    truth.atmosphere = hot.atmosphere().unwrap();
+    let at = units::yards(1000.0);
+    let drop = truth
+        .at_distance(at)
+        .unwrap()
+        .elevation_correction_rad()
+        .unwrap();
+    let obs = [Observation::new(
+        Event::Distance(at),
+        Measure::ElevationCorrectionRad,
+        drop,
+    )];
+    let unknowns = [Unknown::new(Quantity::TemperatureK).with_guess(288.15)];
+    let mut p = Problem::new(truth);
+    p.weather = Some(Weather {
+        temperature_k: 288.15,
+        ..hot
+    });
+    p.observations = &obs;
+    p.unknowns = &unknowns;
+    let sol = p.solve().unwrap();
+    close(sol.estimates()[0].value, 308.15, 1e-3);
+}

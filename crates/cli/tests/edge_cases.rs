@@ -202,7 +202,91 @@ fn physically_impossible_values_are_refused() {
     }
 }
 
+#[test]
+fn refusals_name_the_key_and_what_is_allowed() {
+    for (set, says) in [
+        (
+            "load.velocity=20000fps",
+            "load.velocity = \"20000fps\" (--set) is out of range",
+        ),
+        ("settings.step=1mm", "settings.step = \"1mm\" (--set)"),
+        ("wind.from_right=300mph", "from -223.69 mph to 223.69 mph"),
+        ("shot.look_angle=400deg", "from -90 deg to 90 deg"),
+        ("rifle.sight_height=10ft", "from -3.2808 ft to 3.2808 ft"),
+        ("weather.altitude=30km", "from -1 km to 11 km"),
+        ("settings.max_time=1000000s", "at most 300 s"),
+    ] {
+        let r = std_run("refusals", "check", &["--set", set]).fails_with(says);
+        assert!(!r.err.contains("invalid input"), "{}", r.err);
+    }
+    std_run("refusals", "solve", &["--observe", "elevation 1mil at 0yd"])
+        .fails_with("elevation at 0 yd (--observe): an angle is not defined at the muzzle");
+    let mut many = Vec::new();
+    for i in 1..=25 {
+        many.push("--observe".to_string());
+        many.push(format!("velocity 2600fps at {}yd", i * 10));
+    }
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    std_run("refusals", "solve", &many).fails_with("27 observations, more than the limit of 24");
+    // The option typed is quoted, not the question built from it.
+    let r = std_run("refusals", "dope", &["--at", "650yd+-5yd"]).fails_with("--at \"650yd+-5yd\"");
+    assert!(!r.err.contains("--ask"), "{}", r.err);
+}
+
 // ---- table ranges ----
+
+#[test]
+fn a_table_past_reach_keeps_the_rows_reached() {
+    let range = ["--range", "0..8000yd", "--step", "2000yd"];
+    let r = std_run("table-reach", "table", &range).ok();
+    r.line("4000", "±").line("6000", "±").line(
+        "Not reached within settings.max_time (30 s)",
+        "8000 yd and beyond",
+    );
+    assert!(!r.out.lines().any(|l| l.starts_with("8000")), "{}", r.out);
+    // CSV has the same rows and stops after the same one, with the note kept
+    // out of it.
+    let r = std_run("table-reach", "table", &[&range[..], &["--csv"]].concat()).ok();
+    let distances: Vec<&str> = r
+        .out
+        .lines()
+        .map(|l| l.split(',').next().unwrap())
+        .collect();
+    assert_eq!(
+        distances,
+        ["distance_yd", "0.000", "2000.000", "4000.000", "6000.000"]
+    );
+    let last = r.out.lines().last().unwrap();
+    assert!(last.contains("536"), "{last}");
+    assert!(
+        r.err
+            .contains("Not reached within settings.max_time (30 s): 8000 yd and beyond"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn a_csv_table_warns_like_the_text_table() {
+    let csv = |extra: &[&str]| {
+        let r = std_run("csv-warn", "table", &[extra, &["--csv"]].concat()).ok();
+        assert!(r.out.starts_with("distance_yd,"), "{}", r.out);
+        assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
+        r.err
+    };
+    // Each warning is the one the text table prints, kept out of the CSV.
+    for (extra, warning) in [
+        (["--set", "rifle.elevation=2mil"], "Does not fit"),
+        (["--set", "rifle.zero=5000yd"], "Weakly determined"),
+    ] {
+        std_run("csv-warn", "table", &extra).ok().line(warning, "");
+        let err = csv(&extra);
+        assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
+    }
+    assert!(csv(&["--set", "rifle.elevation=2mil"]).contains("rifle.zero = \"100yd\""));
+    // Nothing to say about a sound fit.
+    assert_eq!(csv(&[]), "");
+}
 
 #[test]
 fn a_range_of_one_point_has_one_row() {
@@ -337,7 +421,7 @@ fn dope_columns_line_up_across_blocks() {
         assert!(at.windows(2).all(|w| w[0] == w[1]), "{at:?}\n{}", r.out);
     };
     same(&|l| column(l, '±'));
-    same(&|l| l.find(" moa").map(|i| l[..i].chars().count()));
+    same(&|l| l.find(" mil").map(|i| l[..i].chars().count()));
     // Each value's last digit is in one column.
     same(&|l| {
         let label = l.split_whitespace().next()?;
@@ -387,6 +471,24 @@ fn estimate_columns_line_up_whatever_the_unit() {
 }
 
 #[test]
+fn a_mach_answer_keeps_its_uncertainty_in_line() {
+    // A Mach number has no unit, but its ± still sits in the ± column.
+    let r = std_run(
+        "mach-align",
+        "solve",
+        &["--ask", "mach at 600yd", "--ask", "time s at 100yd"],
+    )
+    .ok();
+    let rows: Vec<&str> = r
+        .out
+        .lines()
+        .filter(|l| l.starts_with("    mach at") || l.starts_with("    time at"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", r.out);
+    same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
+}
+
+#[test]
 fn range_table_values_line_up_when_the_uncertainty_grows() {
     // ±8.4 then ±12.6: the values and the ± still keep their columns.
     let r = std_run(
@@ -431,7 +533,7 @@ fn dope_far_out_still_answers() {
 }
 
 #[test]
-fn dope_beyond_reach_has_no_moa_figure() {
+fn dope_beyond_reach_has_no_figure_in_the_other_unit() {
     let r = std_run("dope-beyond", "dope", &["--at", "1e6yd"]).ok();
     assert!(r.out.lines().any(|l| l == "1000000 yd"), "{}", r.out);
     for way in ["up", "right"] {
@@ -441,12 +543,13 @@ fn dope_beyond_reach_has_no_moa_figure() {
             .find(|l| l.trim_start().starts_with(way))
             .unwrap();
         assert!(line.trim_end().ends_with("none"), "{line}");
-        assert!(!line.contains("moa"), "{line}");
+        // Imperial dials moa, with mil beside it.
+        assert!(!line.contains("mil"), "{line}");
     }
-    // Within reach, the moa figure is still there.
+    // Within reach, the figure in the other unit is still there.
     std_run("dope-within", "dope", &["--at", "650yd"])
         .ok()
-        .line("up", "moa");
+        .line("up", "mil");
 }
 
 #[test]
@@ -461,7 +564,7 @@ fn moving_the_zero_far_lobs_the_bullet() {
 fn moving_the_zero_to_where_it_is_dials_nothing() {
     let r = std_run("move-same", "zero", &["--move", "100yd"]).ok();
     let line = r.out.lines().find(|l| l.contains("dial")).unwrap();
-    assert!(line.contains(" 0.00 mil"), "{line}");
+    assert!(line.contains(" 0.0 moa"), "{line}");
 }
 
 #[test]
@@ -634,6 +737,129 @@ fn energy_needs_a_mass() {
 // ---- observations and fitting ----
 
 #[test]
+fn facts_not_met_are_listed_with_what_the_bullet_did() {
+    let first = "no answer found: the first trajectory tried does not meet";
+    let hint = "A longer time limit or different starting values might.";
+    let limit = "in 30 s of flight (settings.max_time)";
+    // Each kind of fact is answered in its own quantity.
+    std_run(
+        "unmet-mach",
+        "fit bc",
+        &["--observe", "distance 900yd at mach 5"],
+    )
+    .fails_with(first)
+    .fails_with("\n  \"distance 900yd at mach 5\" (--observe)\n    mach: from 2.43 down to 0.4")
+    .fails_with(limit)
+    .fails_with(hint);
+    // Nothing here needs a zero.
+    std_run(
+        "unmet-rise",
+        "solve",
+        &[
+            "--drop",
+            "rifle.zero.height",
+            "--observe",
+            "distance 600yd at rising to 20ft",
+        ],
+    )
+    .fails_with("\n  \"distance 600yd at rising to 20ft\" (--observe)\n    height: highest ");
+    // As the hint says, another start can find it: about 0.9 degrees.
+    std_run(
+        "unmet-rise",
+        "solve",
+        &[
+            "--drop",
+            "rifle.zero.height",
+            "--observe",
+            "distance 600yd at rising to 20ft",
+            "--set",
+            "rifle.elevation=1deg+-5deg",
+        ],
+    )
+    .ok()
+    .line("elevation", "55.7 moa");
+    // Every one is listed, and the two halves of a zero only once.
+    let r = std_run(
+        "unmet-all",
+        "solve",
+        &[
+            "--set",
+            "rifle.zero=10000yd",
+            "--observe",
+            "height -5yd at 40s",
+            "--observe",
+            "time 1s at energy=9000ft-lb",
+            "--observe",
+            "velocity 2000fps at 300yd",
+        ],
+    )
+    .fails_with("\n  rifle.zero = \"10000yd\" (--set)\n    distance: farthest 60")
+    .fails_with("\n  \"height -5yd at 40s\" (--observe)\n    time: followed for 30 s")
+    .fails_with(
+        "\n  \"time 1s at energy=9000ft-lb\" (--observe)\n    energy: from 2283 ft-lb down",
+    );
+    assert_eq!(r.err.matches("rifle.zero").count(), 1, "{}", r.err);
+    assert!(!r.err.contains("300yd"), "{}", r.err);
+    // check says the same.
+    std_run("unmet-check", "check", &["--set", "rifle.zero=10000yd"])
+        .fails_with(first)
+        .fails_with("distance: farthest 60");
+}
+
+#[test]
+fn a_distance_not_reached_gives_the_farthest_point_not_the_last() {
+    // A headwind blows the falling bullet back: 6556 yd out at 60 s, but
+    // 6303 yd at 100 s.
+    let d = dir("blown-back", &[]);
+    let farthest = |time: &str| -> f64 {
+        let r = run_in(
+            &d,
+            &[
+                "zero",
+                "tikka.toml",
+                "eldm-140.toml",
+                "@level",
+                "@icao",
+                "--set",
+                "wind.from_right=0mph",
+                "--set",
+                "wind.head=20mph",
+                "--set",
+                "rifle.zero=10000yd",
+                "--set",
+                time,
+            ],
+        )
+        .fails_with("farthest");
+        let rest = r.err.split("farthest ").nth(1).unwrap();
+        rest.split(' ').next().unwrap().parse().unwrap()
+    };
+    assert!(farthest("settings.max_time=100s") >= farthest("settings.max_time=60s"));
+}
+
+#[test]
+fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
+    std_run(
+        "dead-end",
+        "fit bc",
+        &["--observe", "elevation -5mil at 600yd"],
+    )
+    .fails_with("no answer found: the closest fit from this starting point does not meet")
+    .fails_with("\n  rifle.zero = \"100yd\" (tikka.toml:4)\n    height: ")
+    .fails_with("\n  \"elevation -5mil at 600yd\" (--observe)\n    elevation: ")
+    .fails_with("\n  muzzle velocity \"2710fps+-15\" (eldm-140.toml:6)\n    muzzle velocity: ");
+}
+
+#[test]
+fn a_bullet_that_starts_slow_never_slows_through_mach_1() {
+    // events says a slow bullet starts below mach 1.2 and 1.0.
+    std_run("never-slow", "events", &["--set", "load.velocity=1100fps"])
+        .ok()
+        .line("transonic (mach 1.2)", "starts below it")
+        .line("subsonic (mach 1.0)", "starts below it");
+}
+
+#[test]
 fn malformed_observations_are_refused() {
     std_run("bad-obs", "solve", &["--observe", "elevation 1mil at 0yd"]).fails_with("muzzle");
     std_run("bad-obs", "fit bc", &[]).fails_with("needs observations");
@@ -642,7 +868,7 @@ fn malformed_observations_are_refused() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("no values of the unknowns reach the observations");
+    .fails_with("no answer found: the closest fit");
 }
 
 #[test]
@@ -663,8 +889,8 @@ fn a_far_off_observation_fits_but_is_far_from_the_value_given() {
 }
 
 #[test]
-fn conflicting_observations_are_reported_as_inconsistent() {
-    std_run(
+fn conflicting_observations_are_all_listed() {
+    let r = std_run(
         "conflict",
         "fit bc",
         &[
@@ -674,9 +900,46 @@ fn conflicting_observations_are_reported_as_inconsistent() {
             "elevation 5mil+-0.05 at 600yd",
         ],
     )
-    .ok()
-    .line("Inconsistent", "5 constraints, 4 unknowns")
-    .line("elevation at 600 yd", "misses by");
+    .ok();
+    r.line("Does not fit", "5 constraints, 4 unknowns")
+        .line("the closest fit from this starting point does not meet", "")
+        .line("\"elevation 3.9mil+-0.05 at 600yd\" (--observe)", "")
+        .line("\"elevation 5mil+-0.05 at 600yd\" (--observe)", "")
+        .line(
+            "Different starting values might, or a fact may be wrong.",
+            "",
+        );
+    // Halfway between the two, 0.55 mil from each: 11σ.
+    assert_eq!(r.out.matches("(11.0σ off)").count(), 2, "{}", r.out);
+}
+
+#[test]
+fn a_lobbed_shot_fits_only_from_a_steep_start() {
+    // Facts of a real shot, landing at 600 yd after nearly a minute. From the
+    // usual flat start they do not fit, and that must not be put down to the
+    // facts alone; from a steep one they do.
+    let facts = [
+        "--drop",
+        "rifle.zero.height",
+        "--set",
+        "load.velocity=2710fps",
+        "--set",
+        "settings.max_time=120s",
+        "--observe",
+        "height 0yd+-5yd at 600yd",
+        "--observe",
+        "time 57.0s+-1s at 600yd",
+    ];
+    std_run("lobbed", "solve", &facts)
+        .ok()
+        .line("Does not fit", "3 constraints, 2 unknowns")
+        .line("\"time 57.0s+-1s at 600yd\" (--observe)", "")
+        .line("time: ", "not 57.000 s")
+        .line("Different starting values might", "");
+    let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
+    std_run("lobbed", "solve", &steep)
+        .ok()
+        .line("Overdetermined", "all fit within");
 }
 
 #[test]
@@ -920,15 +1183,15 @@ fn strict_exits_3_when_the_result_fails_its_own_check() {
             String::from_utf8_lossy(&o.stdout).into_owned(),
         )
     };
-    // An elevation that misses the zero is inconsistent: printed either way,
+    // An elevation that misses the zero does not fit it: printed either way,
     // but only --strict says so in the exit status.
     let wrong = ["@std", "--set", "rifle.elevation=2mil"];
     let (plain, out) = code("strict", "solve", &wrong);
     assert_eq!(plain, Some(0));
-    assert!(out.starts_with("Inconsistent"), "{out}");
+    assert!(out.starts_with("Does not fit"), "{out}");
     let (strict, out) = code("strict", "solve", &[&wrong[..], &["--strict"]].concat());
     assert_eq!(strict, Some(3));
-    assert!(out.starts_with("Inconsistent"), "{out}");
+    assert!(out.starts_with("Does not fit"), "{out}");
     // Recipes too.
     let dope = [&wrong[..], &["--at", "300yd", "--strict"]].concat();
     assert_eq!(code("strict", "dope", &dope).0, Some(3));
@@ -1035,11 +1298,12 @@ fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
 }
 
 #[test]
-fn giving_elevation_as_well_as_a_zero_can_be_inconsistent() {
+fn giving_elevation_as_well_as_a_zero_may_not_fit() {
     std_run("elev-zero", "solve", &["--set", "rifle.elevation=2mil"])
         .ok()
-        .line("Inconsistent", "3 constraints, 2 unknowns")
-        .line("zero (height) at 100 yd", "misses by");
+        .line("Does not fit", "3 constraints, 2 unknowns")
+        .line("rifle.zero = \"100yd\" (tikka.toml:4)", "")
+        .line("height: ", "not 0.0 in");
 }
 
 /// Prose is laid out a fact to a line, so the commands below, on the sample
@@ -1128,4 +1392,230 @@ fn prose_fits_in_eighty_columns() {
             );
         }
     }
+}
+
+// ---- weather, table spacing and hints ----
+
+#[test]
+fn sea_level_pressure_needs_an_altitude() {
+    let d = dir("sea-level", &[]);
+    run_in(
+        &d,
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "--set",
+            "weather.sea_level_pressure=30inHg",
+            "--set",
+            "weather.temperature=15C",
+            "--set",
+            "weather.humidity=0%",
+        ],
+    )
+    .fails_with("weather.sea_level_pressure needs weather.altitude");
+}
+
+#[test]
+fn an_altitude_alone_is_noted_and_ignored() {
+    std_run("altitude", "check", &["--set", "weather.altitude=5000ft"])
+        .ok()
+        .line(
+            "note",
+            "weather.altitude is used only with weather.sea_level_pressure",
+        )
+        .line("Free", "0: ready to solve");
+}
+
+#[test]
+fn a_step_without_a_range_spaces_the_default_range() {
+    let r = std_run("step-only", "table", &["--step", "250yd", "--csv"]).ok();
+    let first: Vec<&str> = r
+        .out
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').next().unwrap())
+        .collect();
+    assert_eq!(first, ["100.000", "350.000", "600.000", "850.000"]);
+}
+
+#[test]
+fn a_one_yard_step_gives_every_row() {
+    let r = std_run(
+        "one-yard",
+        "table",
+        &["--range", "0..100yd", "--step", "1yd", "--csv"],
+    )
+    .ok();
+    assert_eq!(r.out.lines().count(), 1 + 101);
+}
+
+#[test]
+fn hints_say_what_to_give_for_each_free_quantity() {
+    let d = dir("hints", &[]);
+    run_in(
+        &d,
+        &[
+            "check",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "@icao",
+            "--free",
+            "shot.look_angle",
+        ],
+    )
+    .ok()
+    .line("Free", "1: ")
+    .line("look angle", "give shot.look_angle, or use @level");
+    std_run("hints", "check", &["--free", "rifle.sight_height"])
+        .ok()
+        .line("Free", "1 (one combination): ")
+        .line("sight height", "give rifle.sight_height");
+    run_in(
+        &d,
+        &[
+            "check",
+            "eldm-140.toml",
+            "@std",
+            "--set",
+            "rifle.sight_height=1.9in",
+        ],
+    )
+    .ok()
+    .line("Free", "2: ")
+    .line("elevation", "give rifle.zero, or observe drops")
+    .line("azimuth", "give rifle.zero, or observe windage");
+}
+
+#[test]
+fn freeing_nine_keys_gives_a_hint_for_each() {
+    let mut rest = Vec::new();
+    for key in [
+        "load.bc",
+        "load.velocity",
+        "weather.temperature",
+        "weather.station_pressure",
+        "weather.humidity",
+        "wind.from_right",
+        "wind.head",
+        "shot.look_angle",
+        "rifle.sight_height",
+    ] {
+        rest.extend(["--free", key]);
+    }
+    let r = std_run("nine", "check", &rest).ok();
+    r.line("Free", "9: ");
+    for hint in [
+        "load.velocity, or observe a velocity",
+        "load.bc, or observe at more distances",
+        "rifle.sight_height",
+        "shot.look_angle, or use @level",
+        "a wind, use @calm, or observe windage",
+        "the weather, or use a preset",
+        "@std gives a level shot, no wind and the ICAO atmosphere at once",
+    ] {
+        assert!(r.out.contains(hint), "{hint:?} in\n{}", r.out);
+    }
+}
+
+// ---- more extremes through the command line ----
+
+#[test]
+fn dope_an_inch_from_the_muzzle() {
+    // The bullet is still 1.9 in below the sight, an inch out: about 62° up.
+    let r = std_run("dope-inch", "dope", &["--at", "1in", "--angle", "mil"]).ok();
+    let up = answer(&r, "up");
+    assert!((1080.0..1095.0).contains(&up), "{}", r.out);
+    assert_eq!(answer(&r, "height"), -1.9);
+    assert_eq!(answer(&r, "velocity"), 2710.0);
+}
+
+#[test]
+fn a_two_thousand_yard_zero_is_determined() {
+    let r = std_run(
+        "zero-2000",
+        "solve",
+        &["--set", "rifle.zero=2000yd", "--angle", "mil"],
+    )
+    .ok();
+    r.line("Determined", "fitted exactly");
+    let elevation = answer(&r, "elevation");
+    assert!((30.0..45.0).contains(&elevation), "{}", r.out);
+}
+
+#[test]
+fn a_five_thousand_yard_zero_is_weak() {
+    std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
+        .ok()
+        .line("Weakly determined", "")
+        .line("elevation", "(weak)");
+}
+
+#[test]
+fn observations_at_the_muzzle() {
+    // The height at the muzzle is minus the sight height, so it fixes it.
+    let r = std_run(
+        "muzzle-obs",
+        "solve",
+        &[
+            "--free",
+            "rifle.sight_height",
+            "--observe",
+            "height -1.9in at 0yd",
+        ],
+    )
+    .ok();
+    assert_eq!(answer(&r, "sight height"), 1.9);
+    // A velocity at the muzzle is the muzzle velocity.
+    let r = std_run(
+        "muzzle-obs",
+        "fit velocity",
+        &["--observe", "velocity 2700fps at 0yd"],
+    )
+    .ok();
+    r.line("fitted", "muzzle velocity 2700 fps");
+}
+
+#[test]
+fn fits_from_times_velocities_and_weather() {
+    std_run(
+        "fit-time",
+        "fit bc",
+        &[
+            "--free",
+            "load.velocity",
+            "--observe",
+            "time 1s at 700yd",
+            "--observe",
+            "velocity 1800fps at 700yd",
+        ],
+    )
+    .ok()
+    .line("fitted", "BC");
+    let d = dir("fit-temp", &[]);
+    let r = run_in(
+        &d,
+        &[
+            "solve",
+            "tikka.toml",
+            "eldm-140.toml",
+            "@level",
+            "@calm",
+            "--set",
+            "weather.station_pressure=29.92inHg",
+            "--set",
+            "weather.humidity=0%",
+            "--free",
+            "weather.temperature",
+            "--observe",
+            "elevation 9.5mil+-0.05 at 1000yd",
+        ],
+    )
+    .ok();
+    r.line("temperature", "");
+    r.line("correlated", "temperature");
 }

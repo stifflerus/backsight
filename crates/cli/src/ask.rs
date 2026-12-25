@@ -389,12 +389,13 @@ impl Ask {
     /// A value in this question's unit: (value, "unit  ±σ").
     pub fn format_value(&self, value: f64, sigma: f64) -> (String, String) {
         if self.asked == Asked::Measure(Observed::Mach) {
+            // No unit: the leading gap keeps the ± in its own column.
             let rest = if sigma.is_finite() {
-                format!("±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
+                format!("  ±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
             } else if sigma.is_nan() {
                 String::new()
             } else {
-                "not determined".into()
+                "  not determined".into()
             };
             return (fixed(value, 2), rest);
         }

@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
 use crate::input::{self, Changes, Key, Spec};
-use crate::report::{self, Row, System, aligned, aligned_groups, fixed};
+use crate::report::{self, Row, System, Units, aligned, aligned_groups, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
 use backsight_core::{Quantity, Solution, Status};
@@ -29,8 +29,8 @@ pub fn check_failed() -> bool {
     FAILED_CHECK.load(Ordering::Relaxed)
 }
 
-/// Whether a solved status fails the solve's own check: the data
-/// contradicts itself, or leaves an answer too vague to rely on.
+/// Whether a solved status fails the solve's own check: the closest fit
+/// misses some of the facts, or an answer is too vague to rely on.
 pub fn fails_check(status: Status) -> bool {
     matches!(status, Status::Inconsistent | Status::WeaklyDetermined)
 }
@@ -119,13 +119,15 @@ pub fn solved<T>(
     let asks = plan
         .asks
         .iter()
-        .map(|a| Ask::parse(a, inputs.units))
+        .map(|a| Ask::parse(a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
     if built.mass_kg.is_none() && asks.iter().any(Ask::needs_mass) {
         return Err("a question involving energy needs load.mass".into());
     }
     let problem = built.problem();
-    let solution = problem.solve().map_err(report::error)?;
+    let solution = problem
+        .solve()
+        .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
     report::require_determined(&spec, &solution)?;
     if inputs.strict && fails_check(solution.status()) {
         fail_check();
@@ -191,9 +193,13 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
     option("--observe", &observed);
     option("--ask", &plan.asks);
-    if inputs.units == System::Metric {
+    if inputs.units == Units::Metric {
         words.push("--units".into());
         words.push("metric".into());
+    }
+    if let Some(angle) = inputs.angle {
+        words.push("--angle".into());
+        words.push(angle.unit().into());
     }
     if inputs.strict {
         words.push("--strict".into());
@@ -286,22 +292,46 @@ fn crossing_text(system: System, answered: &[(Ask, Answer)]) -> String {
     out
 }
 
+/// The angle unit to dial in, and the other one to show beside it.
+fn angle_units(system: System) -> (&'static str, &'static str) {
+    (system.angle.unit(), system.angle.other().unit())
+}
+
+/// Checks a distance given to an option, so that a mistake is reported
+/// against the option the user typed, not a question built from it.
+fn distance_option(option: &str, d: &str) -> Result<(), String> {
+    let v = units::parse(d, Dim::Length).map_err(|e| format!("{option}: {e}"))?;
+    if v.sigma.is_some() {
+        return Err(format!(
+            "{option} \"{d}\": the distance cannot have an uncertainty"
+        ));
+    }
+    if v.si <= 0.0 {
+        return Err(format!(
+            "{option} \"{d}\": an angle to dial is not defined at the muzzle or behind it; \
+             give a distance beyond it"
+        ));
+    }
+    Ok(())
+}
+
 pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     let inputs = &recipe.inputs;
-    let system = inputs.units;
+    let system = inputs.system();
+    let (angle, other) = angle_units(system);
     let (_, built) = facts(inputs)?;
     let mut plan = Plan {
         name: "dope",
         ..Default::default()
     };
     for d in distances {
-        units::parse(d, Dim::Length).map_err(|e| format!("--at: {e}"))?;
+        distance_option("--at", d)?;
         let v = system.observed_unit(input::Observed::Velocity).0;
         let mut asks = vec![
-            format!("elevation mil at {d}"),
-            format!("elevation moa at {d}"),
-            format!("windage mil at {d}"),
-            format!("windage moa at {d}"),
+            format!("elevation {angle} at {d}"),
+            format!("elevation {other} at {d}"),
+            format!("windage {angle} at {d}"),
+            format!("windage {other} at {d}"),
             format!("height {} at {d}", system.small_length()),
             format!("velocity {v} at {d}"),
             format!("time s at {d}"),
@@ -318,7 +348,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         let per = if built.mass_kg.is_some() { 8 } else { 7 };
         let mut groups = Vec::new();
         for block in run.answers.chunks(per) {
@@ -326,13 +356,14 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
                 let (value, rest) = ask.format(answer);
-                let mil = value_in(answer, "mil").map_or(0.0, |v| v.0);
-                let way = if mil < 0.0 { down } else { up };
+                let shown = value_in(answer, angle).map_or(0.0, |v| v.0);
+                let way = if shown < 0.0 { down } else { up };
                 let value = value.trim_start_matches('-').to_string();
-                // No moa figure where there is no answer.
-                let moa = value_in(&block[i + 1].1, "moa")
-                    .map_or_else(String::new, |v| format!("{} moa", fixed(v.0.abs(), 1)));
-                (way.to_string(), value, rest, moa)
+                // No figure in the other unit where there is no answer.
+                let beside = value_in(&block[i + 1].1, other).map_or_else(String::new, |v| {
+                    format!("{} {other}", fixed(v.0.abs(), report::places(other)))
+                });
+                (way.to_string(), value, rest, beside)
             };
             rows.push(angle(0, "up", "down"));
             rows.push(angle(2, "right", "left"));
@@ -357,7 +388,8 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
 
 pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
     let inputs = &recipe.inputs;
-    let system = inputs.units;
+    let system = inputs.system();
+    let (angle, other) = angle_units(system);
     let (spec, _) = facts(inputs)?;
     let mut first = Plan {
         name: "zero",
@@ -367,9 +399,9 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
     let second = match to {
         None => None,
         Some(d) => {
-            units::parse(d, Dim::Length).map_err(|e| format!("--move: {e}"))?;
-            first.asks.push(format!("elevation mil at {d}"));
-            first.asks.push(format!("elevation moa at {d}"));
+            distance_option("--move", d)?;
+            first.asks.push(format!("elevation {angle} at {d}"));
+            first.asks.push(format!("elevation {other} at {d}"));
             let mut plan = Plan {
                 name: "zero",
                 set: vec![format!("rifle.zero={}", d.trim())],
@@ -390,7 +422,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         return Ok(out);
     }
     let mut out = solved(inputs, &first, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         match run.spec.given.get(&Key::Zero) {
             Some(z) if !run.spec.drop_zero_height => {
                 out += &format!("Zeroed at {} ({})\n", z.text, z.source);
@@ -402,10 +434,11 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
             let (ask, answer) = &run.answers[4];
             let (value, rest) = ask.format(answer);
             let way = if value.starts_with('-') { "down" } else { "up" };
-            let moa = value_in(&run.answers[5].1, "moa")
-                .map_or_else(String::new, |v| format!("   ({} moa)", fixed(v.0.abs(), 1)));
+            let beside = value_in(&run.answers[5].1, other).map_or_else(String::new, |v| {
+                format!("   ({} {other})", fixed(v.0.abs(), report::places(other)))
+            });
             out += &format!(
-                "\nMoved to {d}: dial {way} {} {rest}{moa}\n",
+                "\nMoved to {d}: dial {way} {} {rest}{beside}\n",
                 value.trim_start_matches('-'),
             );
         }
@@ -419,7 +452,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
 
 pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
     let inputs = &recipe.inputs;
-    let system = inputs.units;
+    let system = inputs.system();
     let size = units::parse(vital, Dim::Length).map_err(|e| format!("--vital: {e}"))?;
     if size.sigma.is_some() || size.si <= 0.0 {
         return Err(format!(
@@ -467,7 +500,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         let mut out = format!(
             "mpbr        stays within {half} {unit} of the line of sight out to the MPBR\n"
         );
-        out += &report::table_summary(run.spec, run.built, run.solution);
+        out += &report::table_summary(system, run.spec, run.built, run.solution);
         let a = &run.answers;
         let row = |label: &str, i: usize, note: &str| {
             let (value, rest) = a[i].0.format(&a[i].1);
@@ -513,7 +546,7 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
 
 pub fn events(recipe: &Recipe) -> Result<String, String> {
     let inputs = &recipe.inputs;
-    let system = inputs.units;
+    let system = inputs.system();
     let d = system.distance();
     let mut plan = Plan {
         name: "events",
@@ -528,11 +561,23 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(run.spec, run.built, run.solution);
+        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
-        for (label, i) in [("transonic (mach 1.2)", 4), ("subsonic (mach 1.0)", 6)] {
+        let muzzle = run
+            .solution
+            .shot()
+            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::Time(0.0)))
+            .map_err(report::error)?;
+        for (label, i, mach) in [
+            ("transonic (mach 1.2)", 4, 1.2),
+            ("subsonic (mach 1.0)", 6, 1.0),
+        ] {
             let (value, rest) = run.answers[i].0.format(&run.answers[i].1);
             let note = match run.answers[i].1 {
+                // More flight time would not help a bullet that starts slower.
+                Answer::Never if muzzle.mach <= mach => {
+                    format!("starts below it, at mach {}", fixed(muzzle.mach, 2))
+                }
                 Answer::Never => "not within settings.max_time".into(),
                 _ => {
                     let (t, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
@@ -552,7 +597,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
 
 pub fn fit(recipe: &Recipe, key: Key) -> Result<String, String> {
     let inputs = &recipe.inputs;
-    let system = inputs.units;
+    let system = inputs.system();
     let (spec, _) = facts(inputs)?;
     let plan = Plan {
         name: "fit",

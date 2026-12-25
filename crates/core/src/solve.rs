@@ -12,6 +12,15 @@ use crate::{
 /// makes a problem [inconsistent](Status::Inconsistent).
 pub const INCONSISTENT_SIGMAS: f64 = 5.0;
 
+/// When the search runs out of steps with a constraint still missing by more
+/// than this many times [`INCONSISTENT_SIGMAS`], and the last step gained
+/// less than [`STALLED`] of the cost, the data contradicts itself: the fit
+/// is reported as inconsistent rather than unsettled.
+const HOPELESS: f64 = 100.0;
+
+/// A step that lowers the cost by less than this fraction has stalled.
+const STALLED: f64 = 0.01;
+
 /// An unknown takes part in a direction when its share of it is above this.
 const PART: f64 = 0.1;
 
@@ -35,9 +44,13 @@ pub enum Status {
     /// range. The values are one solution among many, the one nearest the
     /// starting point.
     Underdetermined,
-    /// No values fit every constraint: see [`Solution::worst`]. Only possible
-    /// with more constraints than unknowns; with fewer, a misfit is a dead end
-    /// and [`Problem::solve`] fails with [`Error::Unreachable`].
+    /// The best fit found from the starting point misses a constraint by more
+    /// than [`INCONSISTENT_SIGMAS`]: see [`Solution::residuals`]. The data may
+    /// contradict itself, or another starting point may lead to a better fit.
+    ///
+    /// [`Problem::solve`] gives this only with more constraints than unknowns.
+    /// With fewer, a misfit is a dead end and it fails with
+    /// [`Error::Unreachable`]; then [`Problem::closest`] gives this status.
     Inconsistent,
 }
 
@@ -207,8 +220,28 @@ impl<'a, R: Real> Problem<'a, R> {
     /// [`Error::Unreachable`] if the best fit is a dead end that meets no
     /// constraint, [`Error::NotReached`] if the starting point does not reach
     /// an observation, and [`Error::NoConvergence`] if the search runs out of
-    /// steps.
+    /// steps. A search that runs out of steps while a constraint still misses
+    /// by hundreds of σ, and barely improving, has nothing left to settle: it
+    /// ends [`Status::Inconsistent`] at the best fit found, so the misfits can
+    /// be seen.
     pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
+        self.search(false)
+    }
+
+    /// Where [`solve`](Self::solve) got to when it fails with
+    /// [`Error::Unreachable`]: the best fit found from the starting point, as
+    /// a solution with [`Status::Inconsistent`], so that
+    /// [`Solution::residuals`] can say which constraints it misses and by how
+    /// much. In every other case this is the same as `solve`.
+    ///
+    /// It says nothing about whether another starting point would do better.
+    pub fn closest(&self) -> Result<Solution<'a, R>, Error> {
+        self.search(true)
+    }
+
+    /// Solves. `dead_end` says whether a best fit that meets no constraint is
+    /// a solution, with [`Status::Inconsistent`], or an error.
+    fn search(&self, dead_end: bool) -> Result<Solution<'a, R>, Error> {
         let Start {
             base,
             mut fit,
@@ -229,6 +262,10 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut lambda = zero;
         let mut cost = fit.cost(rows);
         let mut trial = [zero; MAX_ROWS];
+        // Set when the steps run out; `gain` is the fraction of the cost the
+        // last accepted step took off.
+        let mut exhausted = false;
+        let mut gain = c(1.0);
 
         let dec = loop {
             let dec = decompose(&fit.jac, rows, n, &scale, &span);
@@ -273,7 +310,8 @@ impl<'a, R: Real> Problem<'a, R> {
                     break;
                 }
                 if evaluations >= MAX_EVALUATIONS {
-                    return Err(Error::NoConvergence);
+                    exhausted = true;
+                    break;
                 }
                 evaluations += 1;
                 let better = match self.residuals_at(&base, &next, &mut trial) {
@@ -281,6 +319,13 @@ impl<'a, R: Real> Problem<'a, R> {
                     Err(_) => false,
                 };
                 if better {
+                    gain = (cost - sum_squares(&trial[..rows])) / cost;
+                    if evaluations >= MAX_EVALUATIONS {
+                        // No evaluation left to linearize at the new point:
+                        // finish at the last one, which `dec` describes.
+                        exhausted = true;
+                        break;
+                    }
                     fit.x = next;
                     accepted = true;
                     break;
@@ -298,9 +343,6 @@ impl<'a, R: Real> Problem<'a, R> {
             }
             if !accepted {
                 break dec;
-            }
-            if evaluations >= MAX_EVALUATIONS {
-                return Err(Error::NoConvergence);
             }
             evaluations += 1;
             self.linearize(&base, &mut fit)?;
@@ -410,10 +452,19 @@ impl<'a, R: Real> Problem<'a, R> {
             .worst()
             .is_some_and(|w| w.normalized().abs() > c(INCONSISTENT_SIGMAS));
 
+        if exhausted {
+            let hopeless = solution
+                .worst()
+                .is_some_and(|w| w.normalized().abs() > c(HOPELESS * INCONSISTENT_SIGMAS));
+            if !(inconsistent && hopeless && gain < c(STALLED)) {
+                return Err(Error::NoConvergence);
+            }
+        }
+
         solution.status = if inconsistent {
             // With no more constraints than unknowns, consistent data always
             // fits exactly: missing is a dead end, not a contradiction.
-            if rows <= n {
+            if rows <= n && !dead_end {
                 return Err(Error::Unreachable);
             }
             Status::Inconsistent

@@ -3,33 +3,77 @@
 use crate::build::{Built, Label, name_of};
 use crate::input::{At, Key, Observed, Spec};
 use crate::units::{plain, to_unit, to_unit_difference};
-use backsight_core::{Analysis, Error, Event, Measure, Quantity, Solution, Status};
+use backsight_core::{
+    Analysis, Constraint, Error, Event, INCONSISTENT_SIGMAS, Measure, Quantity, Solution, Status,
+};
 use clap::ValueEnum;
 use std::fmt::Write;
 
-/// Which units to show results in.
+/// The family of units for results, as `--units` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum System {
+pub enum Units {
     Imperial,
     Metric,
 }
 
-impl System {
-    pub fn distance(self) -> &'static str {
+/// The unit for angles to dial, as `--angle` gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Angle {
+    Moa,
+    Mil,
+}
+
+impl Angle {
+    /// The unit, as written in values and `--ask`.
+    pub fn unit(self) -> &'static str {
         match self {
-            System::Imperial => "yd",
-            System::Metric => "m",
+            Angle::Moa => "moa",
+            Angle::Mil => "mil",
+        }
+    }
+
+    /// The other one, shown beside it where both help.
+    pub fn other(self) -> Angle {
+        match self {
+            Angle::Moa => Angle::Mil,
+            Angle::Mil => Angle::Moa,
+        }
+    }
+}
+
+/// Which units to show results in. Angles follow the family unless chosen:
+/// shooters working in yards and inches mostly dial moa, and those working
+/// in metres and centimetres mostly dial mil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct System {
+    pub units: Units,
+    pub angle: Angle,
+}
+
+impl System {
+    pub fn new(units: Units, angle: Option<Angle>) -> System {
+        let angle = angle.unwrap_or(match units {
+            Units::Imperial => Angle::Moa,
+            Units::Metric => Angle::Mil,
+        });
+        System { units, angle }
+    }
+
+    pub fn distance(self) -> &'static str {
+        match self.units {
+            Units::Imperial => "yd",
+            Units::Metric => "m",
         }
     }
 
     /// Unit and decimals for a quantity.
     pub fn unit(self, q: Quantity) -> (&'static str, usize) {
-        let imperial = self == System::Imperial;
+        let imperial = self.units == Units::Imperial;
         match q {
             Quantity::MuzzleVelocityMps if imperial => ("fps", 0),
             Quantity::MuzzleVelocityMps => ("m/s", 1),
             Quantity::BallisticCoefficientKgM2 => ("lb/in2", 3),
-            Quantity::ElevationRad | Quantity::AzimuthRad => ("mil", 2),
+            Quantity::ElevationRad | Quantity::AzimuthRad => self.angle_unit(),
             Quantity::SightHeightM if imperial => ("in", 2),
             Quantity::SightHeightM => ("mm", 1),
             Quantity::LookAngleRad => ("deg", 1),
@@ -45,9 +89,9 @@ impl System {
     }
 
     pub fn observed_unit(self, o: Observed) -> (&'static str, usize) {
-        let imperial = self == System::Imperial;
+        let imperial = self.units == Units::Imperial;
         match o {
-            Observed::Elevation | Observed::Windage => ("mil", 2),
+            Observed::Elevation | Observed::Windage => self.angle_unit(),
             Observed::Height | Observed::Right if imperial => ("in", 1),
             Observed::Height | Observed::Right => ("cm", 1),
             Observed::Velocity if imperial => ("fps", 0),
@@ -60,11 +104,17 @@ impl System {
         }
     }
 
+    /// Unit and decimals for an angle to dial.
+    fn angle_unit(self) -> (&'static str, usize) {
+        let unit = self.angle.unit();
+        (unit, places(unit))
+    }
+
     /// The unit for small heights, such as a vital zone.
     pub fn small_length(self) -> &'static str {
-        match self {
-            System::Imperial => "in",
-            System::Metric => "cm",
+        match self.units {
+            Units::Imperial => "in",
+            Units::Metric => "cm",
         }
     }
 }
@@ -111,7 +161,7 @@ pub fn format_quantity(system: System, q: Quantity, value: f64, sigma: Option<f6
     if let Some(s) = sigma {
         let s = to_unit_difference(s, unit);
         if s.is_finite() {
-            let _ = write!(out, "  ±{s:.*}", places + 1);
+            let _ = write!(out, "  ±{}", fixed(s, places + 1));
         } else {
             out.push_str("  free");
         }
@@ -374,15 +424,16 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
 /// Explains a solver failure.
 pub fn error(e: Error) -> String {
     match e {
-        Error::InvalidInput(what) => format!("invalid input: {what}"),
+        Error::InvalidInput(what) => match core_key(what) {
+            Some(key) => format!("{key} is out of the range the calculation accepts"),
+            None => format!("invalid input: {what}"),
+        },
         Error::NotReached => {
             "the trajectory does not reach an observation or table row within settings.max_time"
                 .into()
         }
         Error::Unreachable => {
-            "no values of the unknowns reach the observations\n  a target may be out of range, \
-             or the data may be wrong"
-                .into()
+            "no answer found: the closest fit from this starting point misses an observation".into()
         }
         Error::NoConvergence => "the solver did not settle on an answer".into(),
         Error::AtBound(q) => format!(
@@ -391,6 +442,205 @@ pub fn error(e: Error) -> String {
         ),
         e => e.to_string(),
     }
+}
+
+/// Explains why solving `built` failed. If the search never got started, or
+/// ended nowhere, this lists every fact that is not met, with what the
+/// bullet did instead. The search follows one trajectory from one starting
+/// point, so it cannot tell a fact that is impossible from one it did not
+/// find, and must not say that it can.
+pub fn no_answer(system: System, built: &Built, e: Error) -> String {
+    let (tried, unmet) = match e {
+        Error::NotReached => (
+            "the first trajectory tried does not meet",
+            unreached(system, built),
+        ),
+        Error::Unreachable => (
+            "the closest fit from this starting point does not meet",
+            built
+                .problem()
+                .closest()
+                .map(|s| missed(system, built, &s))
+                .unwrap_or_default(),
+        ),
+        _ => return error(e),
+    };
+    if unmet.is_empty() {
+        return error(e);
+    }
+    format!(
+        "no answer found: {tried}\n{}  A longer time limit or different starting values might.",
+        fact_lines(&unmet)
+    )
+}
+
+/// Facts not met, each followed by what the bullet did instead.
+fn fact_lines(unmet: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut last = "";
+    for (i, (fact, did)) in unmet.iter().enumerate() {
+        // The two halves of a zero are one fact, and often one reason.
+        if fact != last {
+            let _ = writeln!(out, "  {fact}");
+        } else if unmet[i - 1].1 == *did {
+            continue;
+        }
+        let _ = writeln!(out, "    {did}");
+        last = fact;
+    }
+    out
+}
+
+/// Every fact whose place the starting trajectory does not get to, each with
+/// what the bullet did in the quantity that defines the place.
+fn unreached(system: System, built: &Built) -> Vec<(String, String)> {
+    let problem = built.problem();
+    built
+        .observations
+        .iter()
+        .zip(&built.labels)
+        .filter(|(o, _)| problem.model(o.at, o.measure) == Err(Error::NotReached))
+        .filter_map(|(o, l)| {
+            let did = what_it_did(system, built, o.at)?;
+            Some((format!("{} ({})", l.text, l.source), did))
+        })
+        .collect()
+}
+
+/// What the starting trajectory did in the quantity that defines a place it
+/// did not get to.
+fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> {
+    let problem = built.problem();
+    let mut shot = problem.shot;
+    if let Some(w) = problem.weather {
+        shot.atmosphere = w.atmosphere().ok()?;
+    }
+    let time = format!("{} s of flight (settings.max_time)", plain(shot.max_time_s));
+    let extent = |m: Measure| shot.fly().and_then(|mut f| f.extent(m)).ok();
+    let (measure, target) = match at {
+        Event::Time(_) => return Some(format!("time: followed for {time}")),
+        Event::MaxOrdinate | Event::Apex => {
+            return Some(format!("height: no highest point, in {time}"));
+        }
+        Event::Distance(_) => {
+            // The farthest point, not the last: a headwind can blow a falling
+            // bullet back.
+            let d = system.distance();
+            let far = to_unit(extent(Measure::DistanceM)?.max, d);
+            return Some(format!(
+                "distance: farthest {} {d}, in {time}",
+                fixed(far, 0)
+            ));
+        }
+        Event::Crossing(m, target, _) => (m, target),
+    };
+    let observed = Observed::ALL
+        .into_iter()
+        .find(|&o| crate::build::measure(o) == measure)?;
+    let e = match measure {
+        // A flight knows no mass, so its energy comes from its speed.
+        Measure::EnergyJ => {
+            let mass = built.mass_kg?;
+            let energy = |v: f64| 0.5 * mass * v * v;
+            let e = extent(Measure::SpeedMps)?;
+            backsight_core::Extent {
+                min: energy(e.min),
+                max: energy(e.max),
+                first: energy(e.first),
+                last: energy(e.last),
+                ..e
+            }
+        }
+        m => extent(m)?,
+    };
+    let (unit, _) = system.observed_unit(observed);
+    let v = |x: f64| crate::ask::value_text(x, unit);
+    let (first, last, min, max) = (v(e.first), v(e.last), v(e.min), v(e.max));
+    // So close that the two read the same.
+    let short = if v(target) == max || v(target) == min {
+        "just short of "
+    } else {
+        ""
+    };
+    let did = if min == max {
+        format!("stayed at {min}")
+    } else if first == max && last == min {
+        format!("from {first} down to {last}")
+    } else if first == min && last == max {
+        format!("from {first} up to {last}")
+    } else if target > e.max {
+        format!("highest {short}{max}")
+    } else if target < e.min {
+        format!("lowest {short}{min}")
+    } else {
+        format!("from {first} to {last}, staying between {min} and {max}")
+    };
+    Some(format!("{}: {did}, in {time}", observed.name()))
+}
+
+/// Every fact a fit misses by more than [`INCONSISTENT_SIGMAS`], each with
+/// the value it has there instead, and by how much.
+fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, String)> {
+    let off = |sigmas: f64| {
+        let x = sigmas.abs();
+        format!("{}σ off", fixed(x, if x < 100.0 { 1 } else { 0 }))
+    };
+    fit.residuals()
+        .iter()
+        .filter(|r| r.normalized().abs() > INCONSISTENT_SIGMAS)
+        .filter_map(|r| match r.constraint {
+            Constraint::Observation(i) => {
+                let (o, l) = (&built.observations[i], &built.labels[i]);
+                let (unit, _) = system.observed_unit(l.observed);
+                let did = format!(
+                    "{}: {}, not {} ({})",
+                    l.observed.name(),
+                    crate::ask::value_text(o.value + r.misfit, unit),
+                    crate::ask::value_text(o.value, unit),
+                    off(r.normalized())
+                );
+                Some((format!("{} ({})", l.text, l.source), did))
+            }
+            Constraint::Prior(i) => {
+                let u = &built.unknowns[i];
+                let g = built.given.iter().find(|g| g.quantity == u.quantity)?;
+                let name = name_of(u.quantity);
+                let value = fit.estimates()[i].value;
+                Some((
+                    format!("{name} \"{}\" ({})", g.text, g.source),
+                    format!(
+                        "{name}: {}, not {} ({})",
+                        format_quantity(system, u.quantity, value, None),
+                        format_quantity(system, u.quantity, g.value, None),
+                        off(r.normalized())
+                    ),
+                ))
+            }
+        })
+        .collect()
+}
+
+/// The key a user gives for a value the core names, where there is one.
+fn core_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "muzzle_velocity_mps" => "load.velocity",
+        "ballistic coefficient" | "ballistic_coefficient_kg_m2" => "load.bc",
+        "sight_height_m" => "rifle.sight_height",
+        "look_angle_rad" => "shot.look_angle",
+        "elevation_rad" => "rifle.elevation",
+        "azimuth_rad" => "rifle.azimuth",
+        "step_m" => "settings.step",
+        "max_time_s" => "settings.max_time",
+        "temperature_k" => "weather.temperature",
+        "pressure_pa" | "station_pressure_pa" => {
+            "weather.station_pressure (or the station pressure worked out from weather.sea_level_pressure)"
+        }
+        "humidity" => "weather.humidity",
+        "altitude_m" => "weather.altitude",
+        "wind" | "crosswind_mps" | "tailwind_mps" => "the wind",
+        "mass_kg" => "load.mass",
+        _ => return None,
+    })
 }
 
 /// Fails unless the solution determines every unknown.
@@ -412,24 +662,30 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
     Err(out.trim_end().to_string())
 }
 
-fn status_line(built: &Built, s: &Solution<f64>) -> String {
+pub fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
-    let worst = s.worst().map(|w| {
-        let index = s
-            .residuals()
-            .iter()
-            .position(|r| std::ptr::eq(r, w))
-            .unwrap_or(0);
-        (w.normalized().abs(), constraint_name(built, index))
-    });
+    let worst = s.worst().map(|w| w.normalized().abs());
     let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
     match (s.status(), worst) {
-        (Status::Inconsistent, Some((x, what))) => {
-            format!("Inconsistent: {counts}\n  {what} misses by {x:.1}σ. Check or remove it.")
+        // The solver works from one starting point, so a misfit does not prove
+        // that the facts contradict each other.
+        (Status::Inconsistent, _) => {
+            let missed = missed(system, built, s);
+            // One wrong fact pulls the fit away from the right ones too.
+            let check = if missed.len() > 1 {
+                "\n  Check the one furthest off first."
+            } else {
+                ""
+            };
+            format!(
+                "Does not fit: {counts}\n  the closest fit from this starting point does not \
+                 meet\n{}  Different starting values might, or a fact may be wrong.{check}",
+                fact_lines(&missed)
+            )
         }
         (Status::Determined, _) => format!("Determined: {counts}, fitted exactly"),
-        (Status::Overdetermined, Some((x, _))) => {
+        (Status::Overdetermined, Some(x)) => {
             format!("Overdetermined: {counts}, all fit within {x:.1}σ")
         }
         (Status::WeaklyDetermined, _) => format!(
@@ -579,7 +835,7 @@ pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(built, s));
+    let _ = writeln!(out, "{}\n", status_line(system, built, s));
     let estimates = s.estimates();
     let rows: Vec<Row> = estimates
         .iter()
@@ -780,19 +1036,18 @@ pub fn distance_places(start: f64, step: f64) -> usize {
         )
 }
 
+/// A range table, as text or CSV, down to the last row the bullet reaches,
+/// and a note on the rows left out if it does not reach them all.
 pub fn table(
     system: System,
     s: &Solution<f64>,
     columns: &[Column],
     range: (f64, f64, f64),
     csv: bool,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let (start, _, step) = range;
     let shot = s.shot().map_err(error)?;
-    let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut distances = Vec::new();
-    for i in 0..table_rows(range) {
-        let d = start + step * i as f64;
+    let row_at = |d: f64| -> Result<Vec<(f64, f64)>, Error> {
         let mut row = Vec::new();
         for c in columns {
             let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
@@ -802,18 +1057,40 @@ pub fn table(
                 continue;
             }
             if c.mach {
-                let m = shot.at_distance(d).map_err(error)?.mach;
-                row.push((m, f64::NAN));
+                let m = s.predict(Event::Distance(d), Measure::Mach)?;
+                row.push((m.value, m.sigma));
                 continue;
             }
-            let p = s.predict(Event::Distance(d), c.measure()).map_err(error)?;
+            let p = s.predict(Event::Distance(d), c.measure())?;
             row.push((
                 to_unit(p.value, &c.unit),
                 to_unit_difference(p.sigma, &c.unit),
             ));
         }
-        distances.push(to_unit(d, system.distance()));
-        rows.push(row);
+        Ok(row)
+    };
+    let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut distances = Vec::new();
+    // Stop at the first row the bullet does not reach. Distance only grows
+    // along the flight, so no row after it is reached either.
+    let mut note = None;
+    for i in 0..table_rows(range) {
+        let d = start + step * i as f64;
+        let distance = to_unit(d, system.distance());
+        match row_at(d) {
+            Ok(row) => rows.push(row),
+            Err(Error::NotReached) => {
+                note = Some(format!(
+                    "Not reached within settings.max_time ({} s): {} {} and beyond.",
+                    plain(shot.max_time_s),
+                    plain(distance),
+                    system.distance()
+                ));
+                break;
+            }
+            Err(e) => return Err(error(e)),
+        }
+        distances.push(distance);
     }
 
     let places = distance_places(
@@ -826,9 +1103,7 @@ pub fn table(
         for c in columns {
             let h = c.header().replace([' ', '/'], "_");
             header.push(h.clone());
-            if !c.mach {
-                header.push(format!("{h}_sigma"));
-            }
+            header.push(format!("{h}_sigma"));
         }
         let _ = writeln!(out, "{}", header.join(","));
         for (d, row) in distances.iter().zip(&rows) {
@@ -844,13 +1119,11 @@ pub fn table(
                     }
                 };
                 cells.push(cell(*v));
-                if !c.mach {
-                    cells.push(cell(*sg));
-                }
+                cells.push(cell(*sg));
             }
             let _ = writeln!(out, "{}", cells.join(","));
         }
-        return Ok(out);
+        return Ok((out, note));
     }
 
     // Each cell is a value and, for some columns, its uncertainty: two
@@ -865,7 +1138,7 @@ pub fn table(
             cells.push(if v.is_nan() {
                 ("-".into(), String::new())
             } else if c.shows_sigma() {
-                (fixed(*v, places), format!("±{sg:.places$}"))
+                (fixed(*v, places), format!("±{}", fixed(*sg, places)))
             } else {
                 (fixed(*v, places), String::new())
             });
@@ -907,7 +1180,7 @@ pub fn table(
             .collect();
         let _ = writeln!(out, "{}", line.join("   ").trim_end());
     }
-    Ok(out)
+    Ok((out, note))
 }
 
 /// A number to fixed places, never shown as "-0.00".
@@ -920,10 +1193,10 @@ pub fn fixed(v: f64, places: usize) -> String {
 }
 
 /// The short summary printed above a table.
-pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
+pub fn table_summary(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(built, s));
+    let _ = writeln!(out, "{}\n", status_line(system, built, s));
     out
 }
 
@@ -958,5 +1231,20 @@ mod tests {
         assert!(shown.windows(2).all(|w| w[0] != w[1]), "{shown:?}");
         // A step that is whole after float noise is still whole.
         assert_eq!(distance_places(0.0, 0.1 * 3.0), 1);
+    }
+
+    #[test]
+    fn uncertainties_round_at_a_fixed_precision() {
+        let shown = |sigma: f64| {
+            format_quantity(
+                System::new(Units::Imperial, None),
+                Quantity::MuzzleVelocityMps,
+                800.0,
+                Some(sigma),
+            )
+        };
+        assert!(shown(0.3048).ends_with("±1.0"), "{}", shown(0.3048));
+        // Known so well that it rounds to nothing: no extra digits.
+        assert!(shown(3e-5).ends_with("±0.0"), "{}", shown(3e-5));
     }
 }
