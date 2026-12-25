@@ -399,7 +399,10 @@ fn failures_say_why() {
     )];
     let facts = fixing(&p, &[Velocity], &fast);
     p.facts = &facts;
-    let at_bound = Stopped::AtBound(Velocity);
+    let at_bound = Stopped::AtBound(Unknown {
+        shot: 0,
+        quantity: Velocity,
+    });
     assert_eq!(p.solve().err(), Some(Error::NoSolution(at_bound)));
     // The closest fit is the limit itself.
     let closest = p.closest().unwrap();

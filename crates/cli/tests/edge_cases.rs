@@ -557,16 +557,16 @@ fn moving_the_zero_to_where_it_is_dials_nothing() {
 
 #[test]
 fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
-    // Each command frees this key itself, so the user's --set of it is a
-    // value to free, as it would be from a file.
+    // mpbr and zero --move aim a second shot of their own, so a given
+    // elevation stays a fact about the first and nothing is freed.
     let r = std_run(
         "freed-mpbr",
         "mpbr",
         &["--set", "rifle.elevation=1mil", "--vital", "8in"],
     )
     .ok();
-    r.line("freed", "rifle.elevation = \"1mil\" (--set)")
-        .line("MPBR", "yd");
+    assert!(!r.out.contains("freed"), "{}", r.out);
+    r.line("MPBR", "yd");
     let r = std_run(
         "freed-zero",
         "zero",
@@ -1638,4 +1638,54 @@ fn fits_from_times_velocities_and_weather() {
     .ok();
     r.line("temperature", "");
     r.line("correlated", "temperature");
+}
+
+#[test]
+fn shots_are_named_and_checked() {
+    // A second shot aimed at 200 yd: its crossing is there, and the first
+    // shot keeps its 100 yd zero.
+    let r = std_run(
+        "shots",
+        "solve",
+        &[
+            "--shot",
+            "moved changes rifle.elevation",
+            "--observe",
+            "moved: height 0in+-0 at 200yd",
+            "--ask",
+            "moved: height in at 200yd",
+            "--ask",
+            "height in at 200yd",
+        ],
+    )
+    .ok();
+    r.line("moved: elevation", "moa")
+        .line("moved: height at 200 yd", "0.0 in")
+        .line("height at 200 yd", "-");
+    std_run(
+        "shots-unknown",
+        "solve",
+        &["--observe", "far: height 0in at 200yd"],
+    )
+    .fails_with("there is no shot named far");
+    std_run(
+        "shots-twice",
+        "solve",
+        &[
+            "--shot",
+            "a changes rifle.elevation",
+            "--shot",
+            "a changes load.bc",
+        ],
+    )
+    .fails_with("two shots named a");
+    std_run("shots-key", "solve", &["--shot", "a changes rifle.zero"])
+        .fails_with("a shot cannot change rifle.zero");
+    std_run("shots-usage", "solve", &["--shot", "a rifle.elevation"])
+        .fails_with("write a shot as NAME changes KEY");
+    let many: Vec<String> = (0..4)
+        .flat_map(|i| ["--shot".to_string(), format!("s{i} changes load.bc")])
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    std_run("shots-many", "solve", &many).fails_with("more than the limit of 3");
 }

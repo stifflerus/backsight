@@ -8,7 +8,7 @@
 use crate::input::{At, DragModel, Entry, Key, Observed, Source, Spec, polar_wind};
 use backsight_core::{
     BallisticCoefficient, Derived, Drag, Event, Fact, G1, G7, Measure, Problem, Quantity, Shot,
-    Subject, Weather, WindSegment,
+    Subject, Unknown, Weather, WindSegment,
 };
 
 pub const QUANTITIES: [Quantity; Quantity::COUNT] = Quantity::ALL;
@@ -96,6 +96,10 @@ pub struct Built {
     /// Whether a mass is given, so that energies are worth showing.
     pub mass_given: bool,
     pub notes: Vec<String>,
+    /// The inputs that shots after the first change.
+    pub changes: Vec<Unknown>,
+    /// What each shot is called: empty for the first.
+    pub shot_names: Vec<String>,
     values: [f64; Quantity::COUNT],
     wind: Vec<WindSegment<f64>>,
     step_m: Option<f64>,
@@ -418,6 +422,45 @@ fn check_observations(spec: &Spec, count: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The inputs each shot after the first changes, refusing what a shot
+/// cannot change.
+fn shot_changes(spec: &Spec) -> Result<Vec<Unknown>, String> {
+    use backsight_core::problem::{MAX_CHANGES, MAX_SHOTS};
+    if spec.shots.len() >= MAX_SHOTS {
+        return Err(format!(
+            "{} shots, more than the limit of {} besides the first (an input asked for \
+             where a condition holds counts as one)",
+            spec.shots.len(),
+            MAX_SHOTS - 1
+        ));
+    }
+    let mut changes = Vec::new();
+    for (i, s) in spec.shots.iter().enumerate() {
+        for &key in &s.changes {
+            let Some((quantity, _)) = crate::ask::key_quantity(key) else {
+                return Err(format!(
+                    "shot {} ({}): a shot cannot change {}; it can change {}",
+                    s.name,
+                    s.source,
+                    key.path(),
+                    crate::ask::askable()
+                ));
+            };
+            changes.push(Unknown {
+                shot: i + 1,
+                quantity,
+            });
+        }
+    }
+    if changes.len() > MAX_CHANGES {
+        return Err(format!(
+            "shots change {} inputs, more than the limit of {MAX_CHANGES}",
+            changes.len()
+        ));
+    }
+    Ok(changes)
+}
+
 /// Builds even without a drag model, assuming G7, so that `check` can say
 /// what else is given and missing. [`Built::drag_given`] says which.
 pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
@@ -478,7 +521,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         }
     }
     for o in &spec.observations {
-        let mut obs = Fact::measure(event(o.at), measure(o.observed), o.value.si);
+        let mut obs = Fact::measure(event(o.at), measure(o.observed), o.value.si).in_shot(o.shot);
         if let Some(sigma) = o.value.sigma {
             obs.sigma = sigma;
         }
@@ -494,6 +537,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
     }
 
     check_observations(spec, observations.len())?;
+    let changes = shot_changes(spec)?;
     let cross = values[Quantity::CrosswindMps as usize];
     let tail = values[Quantity::TailwindMps as usize];
     Ok(Built {
@@ -504,6 +548,10 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         labels,
         mass_given: spec.given.contains_key(&Key::Mass),
         notes,
+        changes,
+        shot_names: std::iter::once(String::new())
+            .chain(spec.shots.iter().map(|s| s.name.clone()))
+            .collect(),
         values,
         wind: vec![WindSegment {
             until_m: 1e9,
@@ -552,6 +600,7 @@ impl Built {
         let mut p = Problem::new(shot);
         p.weather = Some(weather);
         p.facts = &self.facts;
+        p.changes = &self.changes;
         // Every problem has a mass, given or not: a value no fact is about
         // is free, which matters only to answers that depend on it, such as
         // energies. The altitude matters only to a sea-level pressure, and
@@ -570,16 +619,18 @@ impl Built {
         &self.facts[..self.labels.len()]
     }
 
-    /// Adds a fact about the trajectory.
-    pub fn observe(&mut self, fact: Fact<f64>, label: Label) {
-        self.facts.insert(self.labels.len(), fact);
-        self.labels.push(label);
-    }
-
     /// The given value a fact stands for, if it is not about the trajectory.
     pub fn given_of(&self, fact: usize) -> Option<&Given> {
         fact.checked_sub(self.labels.len())
             .and_then(|i| self.given.get(i))
+    }
+
+    /// What an unknown is called: "moved: elevation" in a later shot.
+    pub fn unknown_name(&self, shot: usize, q: Quantity) -> String {
+        match self.shot_names.get(shot) {
+            Some(name) if !name.is_empty() => format!("{name}: {}", name_of(q)),
+            _ => name_of(q).to_string(),
+        }
     }
 
     /// The unknown quantities, in the order the solver lists them.
@@ -600,17 +651,6 @@ impl Built {
     /// The value a quantity has before solving: given, or where it starts.
     pub fn value(&self, q: Quantity) -> f64 {
         self.values[q as usize]
-    }
-
-    /// Replaces the value of a quantity: the given value, or where an
-    /// unknown starts.
-    pub fn set_value(&mut self, q: Quantity, v: f64) {
-        self.values[q as usize] = v;
-        match q {
-            Quantity::CrosswindMps => self.wind[0].right_mps = v,
-            Quantity::TailwindMps => self.wind[0].tail_mps = v,
-            _ => {}
-        }
     }
 }
 

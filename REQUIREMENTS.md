@@ -186,7 +186,7 @@ Q1 measures numerical accuracy only. Real-world accuracy is limited by the input
 1. **Forward model** *(built; Q1 met, Q2 not yet checked)*: point mass, G1/G7, atmosphere, wind, queries. Validated against Q1 and Q2.
 2. **Constraint solver** *(built; Q3 and Q4 met in tests)*: single shot, uncertainty, status classification (U1-U7).
 3. **CLI** *(built)*: problem files in, tables and CSV out. The first real test of the API.
-4. **Sweeps and multi-shot problems** (U9, U10).
+4. **Sweeps and multi-shot problems** (U9, U10). *Multi-shot built: up to 4 shots that share every input except those they change; `zero --move`, `mpbr` and inverse questions are second shots.*
 5. **C interface and embedded proof**: run on a real microcontroller, measured against Q6 and Q7.
 6. **Applications**, secondary effects, further models.
 

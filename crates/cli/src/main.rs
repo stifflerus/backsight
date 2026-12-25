@@ -13,7 +13,6 @@ mod build;
 mod commands;
 mod failure;
 mod input;
-mod invert;
 mod report;
 mod units;
 
@@ -76,6 +75,9 @@ pub struct Inputs {
     /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
     #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
     pub observe: Vec<String>,
+    /// Add a shot, e.g. --shot "moved changes rifle.elevation"
+    #[arg(long = "shot", value_name = "NAME changes KEY...")]
+    pub shot: Vec<String>,
     /// Units for results: imperial or metric
     #[arg(long, value_enum, default_value_t = Units::Imperial, hide_possible_values = true)]
     pub units: Units,
