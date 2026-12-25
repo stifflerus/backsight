@@ -355,7 +355,7 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         }
     }
     for g in &built.given {
-        let prior = if g.sigma.is_some() { ", a prior" } else { "" };
+        let prior = if g.fact.sigma > 0.0 { ", a prior" } else { "" };
         given(format!("{} \"{}\" ({}{prior})", g.name, g.text, g.source));
     }
     let unknowns = built.unknowns();
@@ -853,7 +853,7 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             let _ = writeln!(out, "               {pair}");
         }
     }
-    let defaults: Vec<_> = built
+    let mut defaults: Vec<_> = built
         .labels
         .iter()
         .zip(built.observations())
@@ -869,6 +869,17 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             )
         })
         .collect();
+    defaults.extend(built.given.iter().filter(|g| g.default_sigma).map(|g| {
+        let (unit, places) = system.unit(g.quantity);
+        format!(
+            "±{} {} on {} \"{}\" ({})",
+            fixed(to_unit_difference(g.fact.sigma, unit), places + 1),
+            unit_label(unit),
+            g.name,
+            g.text,
+            g.source
+        )
+    }));
     if !defaults.is_empty() {
         let _ = writeln!(out, "\n  default uncertainties used (none given):");
         for d in defaults {

@@ -28,6 +28,32 @@ fn main() -> Result<(), Error> {
     p.facts = &facts;
     time("zero: 1 unknown", 200, || black_box(p).solve());
 
+    // The same zero as the command line poses it: every given value a prior
+    // with its default uncertainty, so all of them are unknowns too.
+    use Quantity::*;
+    let windage = Fact::measure(Event::distance(units::yards(100.0)), Measure::WindageM, 0.0);
+    let priors: Vec<_> = [zero, windage]
+        .into_iter()
+        .chain([
+            Fact::input(MuzzleVelocityMps, 823.0, 8.23),
+            Fact::input(BallisticCoefficientKgM2, bc.kg_m2(), 0.05 * bc.kg_m2()),
+            Fact::input(SightHeightM, 0.05, 0.001),
+        ])
+        .chain(p.shot_facts(&[
+            ElevationRad,
+            AzimuthRad,
+            MuzzleVelocityMps,
+            BallisticCoefficientKgM2,
+            SightHeightM,
+        ]))
+        .collect();
+    let mut wide = p;
+    wide.facts = &priors;
+    let n = wide.unknowns().1;
+    time(&format!("zero with priors: {n} unknowns"), 200, || {
+        black_box(wide).solve()
+    });
+
     let zeroed = p.solve()?;
     let truth = zeroed.shot()?;
     let mut drops = vec![zero];

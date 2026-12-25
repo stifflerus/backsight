@@ -298,9 +298,9 @@ pub fn parse(text: &str, dim: Dim) -> Result<Value, String> {
         None => None,
         Some(s) => {
             let (amount, sigma_unit) = number_and_unit(s)?;
-            if amount <= 0.0 {
+            if amount < 0.0 {
                 return Err(format!(
-                    "\"{}\": the uncertainty must be above zero",
+                    "\"{}\": the uncertainty cannot be negative (+-0 is exact)",
                     text.trim()
                 ));
             }
@@ -346,8 +346,12 @@ pub fn parse_any(text: &str, dims: &[Dim]) -> Result<(Dim, Value), String> {
 
 /// Parses a wind direction, by the clock (`"3 o'clock"` is from the right) or
 /// as an angle clockwise from straight ahead (`"90 deg"`). Returns radians.
-pub fn parse_direction(text: &str) -> Result<f64, String> {
-    let t = text.trim().to_lowercase();
+pub fn parse_direction(text: &str) -> Result<Value, String> {
+    let (main, spread) = match text.split_once("+-").or_else(|| text.split_once('±')) {
+        Some((m, s)) => (m, Some(s)),
+        None => (text, None),
+    };
+    let t = main.trim().to_lowercase();
     for suffix in ["o'clock", "o’clock", "oclock"] {
         if let Some(hours) = t.strip_suffix(suffix) {
             let h: f64 = hours
@@ -357,17 +361,32 @@ pub fn parse_direction(text: &str) -> Result<f64, String> {
             if !(0.0..=12.0).contains(&h) {
                 return Err(format!("\"{text}\": the hour must be from 0 to 12"));
             }
-            return Ok(h * PI / 6.0);
+            // An uncertainty in hours, unless it has a unit of its own.
+            let sigma = match spread {
+                None => None,
+                Some(s) => {
+                    let (amount, unit) = number_and_unit(s)?;
+                    if amount < 0.0 {
+                        return Err(format!(
+                            "\"{}\": the uncertainty cannot be negative (+-0 is exact)",
+                            text.trim()
+                        ));
+                    }
+                    let scale = match unit {
+                        "" => PI / 6.0,
+                        u => unit_for(u, Dim::Angle, text.trim())?.map_or(1.0, |u| u.scale),
+                    };
+                    Some(amount * scale)
+                }
+            };
+            return Ok(Value {
+                si: h * PI / 6.0,
+                sigma,
+            });
         }
     }
-    let v = parse(text, Dim::Angle)
-        .map_err(|e| format!("{e}\n  or give a clock direction, like \"3 o'clock\""))?;
-    if v.sigma.is_some() {
-        return Err(format!(
-            "\"{text}\": a wind direction cannot have an uncertainty"
-        ));
-    }
-    Ok(v.si)
+    parse(text, Dim::Angle)
+        .map_err(|e| format!("{e}\n  or give a clock direction, like \"3 o'clock\""))
 }
 
 /// The unit a value is written in, by its usual name: `"650 YARDS"` is in
@@ -582,9 +601,23 @@ mod tests {
 
     #[test]
     fn directions_and_ranges() {
-        close(parse_direction("3 o'clock").unwrap(), PI / 2.0);
-        close(parse_direction("12 oclock").unwrap(), 2.0 * PI);
-        close(parse_direction("90 deg").unwrap(), PI / 2.0);
+        close(parse_direction("3 o'clock").unwrap().si, PI / 2.0);
+        close(parse_direction("12 oclock").unwrap().si, 2.0 * PI);
+        close(parse_direction("90 deg").unwrap().si, PI / 2.0);
+        // An uncertainty on a clock is in hours, unless it has a unit.
+        close(
+            parse_direction("3 o'clock +- 1").unwrap().sigma.unwrap(),
+            PI / 6.0,
+        );
+        close(
+            parse_direction("3 o'clock +- 15deg")
+                .unwrap()
+                .sigma
+                .unwrap(),
+            PI / 12.0,
+        );
+        assert_eq!(parse_direction("3 o'clock +- 0").unwrap().sigma, Some(0.0));
+        assert!(parse_direction("90 deg").unwrap().sigma.is_none());
         let (a, b, s) = parse_range("100..1000yd", Some("100yd")).unwrap();
         close(a, 91.44);
         close(b, 914.4);

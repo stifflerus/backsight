@@ -234,7 +234,7 @@ fn other_measures_can_be_asked_where_a_condition_holds() {
         .find(|l| l.contains("mach at 1000 yd"))
         .unwrap();
     assert!(
-        mach.contains("1.30") && mach.ends_with("±0.01"),
+        mach.contains("1.30") && mach.ends_with("±0.05"),
         "{}",
         r.out
     );
@@ -300,9 +300,12 @@ fn an_inverse_question_for_elevation_moves_the_zero() {
 
 #[test]
 fn both_launch_angles_are_found_when_the_flight_is_long_enough() {
+    // With the BC exact: at 87°, its 5 % default leaves the high arc free.
     let r = std_solve(&[
         "--set",
         "settings.max_time=300s",
+        "--set",
+        "load.bc=0.315+-0",
         "--ask",
         "rifle.elevation deg where height=0in at 600yd",
     ])
@@ -358,7 +361,7 @@ fn an_inverse_question_reports_wide_and_empty_answers() {
     ])
     .ok();
     let wide = r.block("load.velocity where right = -20 in at 1000 yd: 1 solution");
-    assert!(wide[1].contains("±367"), "{wide:?}");
+    assert!(wide[1].contains("±991"), "{wide:?}");
     let none = r.block("load.velocity where right = 2 in at 1000 yd: no solutions");
     assert!(
         none[1].contains("the distance right at 1000 yd stayed between"),

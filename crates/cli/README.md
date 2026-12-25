@@ -230,11 +230,34 @@ windage   = "0.2mil+-0.1"
 
 ### Uncertainties
 
-Add `+- σ` (or `± σ`) to any quantity the solver can find, or to an observation:
+Every value is known to within some uncertainty. Add `+- σ` (or `± σ`) to say how well, to any quantity the solver can find or to an observation:
 
-- `velocity = "2710fps+-15"` makes the velocity a prior: known to about ±15 fps. The solver may move it, at a cost.
+- `velocity = "2710fps+-15"`: known to about ±15 fps (1σ). The solver may move it, at a cost.
 - `bc = "0.315+-3%"`: a `%` is relative to the value (for humidity it is percentage points).
-- An observation without one gets a default, listed in the output: 0.1 mil for angles, 0.1 mil times the distance for heights, 1 m/s, 1 ms, 1 % of an energy.
+- `+-0` makes a value exact. The presets are definitions, so all of their values are exact.
+- `wind.from = "3 o'clock +- 1"`: a clock direction's uncertainty is in hours, unless it has a unit of its own.
+
+A value without one gets a default that is typical of how it is measured, and the output lists every default it used:
+
+| Value | Default 1σ |
+|---|---|
+| `load.velocity` | 1 % |
+| `load.bc` | 5 % |
+| `load.mass` | 0.5 % |
+| `rifle.sight_height` | 1 mm |
+| `rifle.elevation`, `rifle.azimuth` | 0.1 mil |
+| `shot.look_angle` | 0.5° |
+| `wind.from_right`, `wind.head`, `wind.speed` | 1 m/s |
+| `wind.from` | 30° (one clock hour) |
+| `weather.temperature` | 1 K |
+| `weather.station_pressure`, `weather.sea_level_pressure` | 1 hPa |
+| `weather.humidity` | 10 percentage points |
+| `weather.altitude` | 10 m |
+| An angle observed | 0.1 mil |
+| A height or windage observed at a distance | 0.1 mil times the distance, at least 1 mm (1 cm elsewhere) |
+| A velocity, time, distance, energy or mach observed | 1 m/s, 1 ms, 1 m, 1 %, 0.01 |
+
+So an answer carries the uncertainty of everything given, and a value you give is fixed only if you write `+-0`. `rifle.zero` is the exception: it is a place, not a value, and its height and windage there get the defaults for heights.
 
 ### Merging
 

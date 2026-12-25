@@ -125,8 +125,7 @@ fn values_that_are_not_finite_numbers_are_refused() {
 #[test]
 fn uncertainties_must_be_positive_and_of_the_same_kind() {
     for (value, error) in [
-        ("2710fps+-0", "must be above zero"),
-        ("2710fps+--5", "must be above zero"),
+        ("2710fps+--5", "cannot be negative"),
         ("2710fps+-5yd", "yd is a length, but a speed is needed"),
         ("2710fps+-10+-5", "unknown unit"),
     ] {
@@ -476,7 +475,7 @@ fn a_mach_answer_keeps_its_uncertainty_in_line() {
 
 #[test]
 fn range_table_values_line_up_when_the_uncertainty_grows() {
-    // ±8.4 then ±12.6: the values and the ± still keep their columns.
+    // ±10.9 up to ±103.1: the values and the ± still keep their columns.
     let r = std_run(
         "table-align",
         "table",
@@ -499,7 +498,7 @@ fn range_table_values_line_up_when_the_uncertainty_grows() {
         .collect();
     assert_eq!(rows.len(), 5, "{}", r.out);
     let has = |s: &str| rows.iter().any(|l| l.contains(s));
-    assert!(has("±8.") && has("±12."), "{}", r.out);
+    assert!(has("±10.") && has("±103."), "{}", r.out);
     same_column(&rows, |l| char_column(l, l.find('±')), &r.out);
     same_column(&rows, |l| char_column(l, l.rfind('±')), &r.out);
 }
@@ -926,7 +925,7 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
     let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
     std_run("lobbed", "solve", &steep)
         .ok()
-        .line("4 facts, 2 unknowns", "");
+        .line("8 facts, 6 unknowns", "");
 }
 
 #[test]
@@ -944,7 +943,7 @@ fn a_tight_observation_gives_a_tight_fit() {
     let r = std_run(
         "tight",
         "fit velocity",
-        &["--observe", "velocity 2600fps+-0.1fps at 100yd"],
+        &["--observe", "velocity 2600fps+-0.1fps at 0yd"],
     )
     .ok();
     r.line("fitted", "±0.1");
@@ -1177,7 +1176,7 @@ fn each_failure_has_its_own_exit_status() {
     );
     // Facts the fit can't meet.
     assert_eq!(
-        code(&["@std", "--set", "rifle.elevation=2mil"]),
+        code(&["@std", "--set", "rifle.elevation=2mil+-0"]),
         (Some(1), first("error: unmet"))
     );
     // An answer that depends on something free: here, the weather.
@@ -1286,8 +1285,8 @@ fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
 
 #[test]
 fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
-    // An elevation that misses the zero.
-    let wrong = ["--set", "rifle.elevation=2mil"];
+    // An exact elevation that misses the zero.
+    let wrong = ["--set", "rifle.elevation=2mil+-0"];
     let commands: &[(&str, &[&str])] = &[
         ("solve", &[]),
         ("table", &[]),
@@ -1562,17 +1561,18 @@ fn a_two_thousand_yard_zero_is_determined() {
         &["--set", "rifle.zero=2000yd", "--angle", "mil"],
     )
     .ok();
-    r.line("3 facts, 3 unknowns", "χ² 0.00");
+    r.line("6 facts, 6 unknowns", "χ² 0.00");
     let elevation = answer(&r, "elevation");
     assert!((30.0..45.0).contains(&elevation), "{}", r.out);
 }
 
 #[test]
 fn a_five_thousand_yard_zero_is_vague_but_known() {
-    // The 15 fps spread in velocity spreads the elevation over 7 moa.
+    // The 15 fps spread in velocity and 5 % in BC spread the elevation over
+    // 75 moa.
     std_run("zero-5000", "solve", &["--set", "rifle.zero=5000yd"])
         .ok()
-        .line("elevation", "±6.77");
+        .line("elevation", "±74.66");
 }
 
 #[test]

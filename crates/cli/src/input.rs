@@ -170,7 +170,7 @@ pub enum DragModel {
 pub enum Parsed {
     Number(Value),
     Drag(DragModel),
-    Direction(f64),
+    Direction(Value),
 }
 
 /// One fact, as written and as understood.
@@ -561,31 +561,31 @@ pub static PRESETS: &[Preset] = &[
     Preset {
         name: "level",
         about: "a level shot: look angle 0",
-        text: "[shot]\nlook_angle = \"0 deg\"\n",
+        text: "[shot]\nlook_angle = \"0 deg +-0\"\n",
         includes: &[],
     },
     Preset {
         name: "calm",
         about: "no wind",
-        text: "[wind]\nfrom_right = \"0 mph\"\nhead = \"0 mph\"\n",
+        text: "[wind]\nfrom_right = \"0 mph +-0\"\nhead = \"0 mph +-0\"\n",
         includes: &[],
     },
     Preset {
         name: "icao",
         about: "ICAO standard atmosphere at sea level; most G7 BCs refer to it",
-        text: "[weather]\ntemperature = \"15 C\"\nstation_pressure = \"1013.25 hPa\"\nhumidity = \"0 %\"\n",
+        text: "[weather]\ntemperature = \"15 C +-0\"\nstation_pressure = \"1013.25 hPa +-0\"\nhumidity = \"0 % +-0\"\n",
         includes: &[],
     },
     Preset {
         name: "metro",
         about: "Army Standard Metro; many G1 BCs refer to it",
-        text: "[weather]\ntemperature = \"59 F\"\nstation_pressure = \"29.53 inHg\"\nhumidity = \"78 %\"\n",
+        text: "[weather]\ntemperature = \"59 F +-0\"\nstation_pressure = \"29.53 inHg +-0\"\nhumidity = \"78 % +-0\"\n",
         includes: &[],
     },
     Preset {
         name: "stp",
         about: "IUPAC standard temperature and pressure, not a shooting one; no humidity",
-        text: "[weather]\ntemperature = \"0 C\"\nstation_pressure = \"100 kPa\"\n",
+        text: "[weather]\ntemperature = \"0 C +-0\"\nstation_pressure = \"100 kPa +-0\"\n",
         includes: &[],
     },
     Preset {
@@ -855,6 +855,7 @@ fn split_polar_wind(given: &mut BTreeMap<Key, Entry>) -> Result<(), String> {
         return Ok(());
     }
     let (speed, direction) = polar_wind(given)?;
+    let (speed, direction) = (speed.si, direction.si);
     let source = given[&Key::WindSpeed].source.clone();
     let text = format!(
         "{} from {}",
@@ -881,10 +882,10 @@ fn split_polar_wind(given: &mut BTreeMap<Key, Entry>) -> Result<(), String> {
 }
 
 /// Speed (m/s) and direction (rad) of a wind given that way.
-pub fn polar_wind(given: &BTreeMap<Key, Entry>) -> Result<(f64, f64), String> {
+pub fn polar_wind(given: &BTreeMap<Key, Entry>) -> Result<(Value, Value), String> {
     match (given.get(&Key::WindSpeed), given.get(&Key::WindFrom)) {
         (Some(s), Some(d)) => match d.value {
-            Parsed::Direction(dir) => Ok((s.number().si, dir)),
+            Parsed::Direction(dir) => Ok((s.number(), dir)),
             _ => unreachable!(),
         },
         (Some(s), None) => Err(format!("{}: wind.speed needs wind.from", s.source)),
