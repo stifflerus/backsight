@@ -71,6 +71,7 @@ pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
     let mut shots = from(&inputs.shot, "--shot");
     shots.extend(from(&plan.shots, plan.name));
     Changes {
+        facts: from(&inputs.fact, "--fact"),
         shots,
         set,
         free: union(&inputs.free, &plan.free),
@@ -101,9 +102,12 @@ pub fn solved(
     f: impl FnOnce(Run) -> Result<Printed, Failure>,
 ) -> Result<Printed, Failure> {
     let mut spec = input::gather(&inputs.files, &changes(inputs, plan))?;
+    // The command's own questions first, then any the facts ask.
+    let given: Vec<String> = spec.asks.iter().map(|(a, _)| a.clone()).collect();
     let asks = plan
         .asks
         .iter()
+        .chain(&given)
         .map(|a| ask_in(&mut spec, a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
     let built = build::build(&spec)?;
@@ -185,6 +189,7 @@ fn ask_in(spec: &mut Spec, text: &str, system: System) -> Result<Ask, String> {
         text: ask.text.clone(),
         source: Source::Flag("--ask".into()),
         shot: ask.shot,
+        shot_name: ask.shot_name.clone(),
     });
     Ok(ask)
 }
@@ -235,6 +240,7 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
     option("--shot", &shots);
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
     option("--observe", &observed);
+    option("--fact", &inputs.fact);
     option("--ask", &plan.asks);
     if inputs.units == Units::Metric {
         words.push("--units".into());
