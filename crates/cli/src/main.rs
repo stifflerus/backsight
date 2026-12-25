@@ -11,6 +11,7 @@
 mod ask;
 mod build;
 mod commands;
+mod facts;
 mod failure;
 mod input;
 mod lines;
@@ -65,6 +66,9 @@ pub struct Inputs {
     /// Problem files and @presets, merged; give each fact once
     #[arg(required = true, value_name = "FILE|@PRESET")]
     pub files: Vec<String>,
+    /// A fact line, e.g. --fact "height at 100yd = 0in" (:= replaces)
+    #[arg(long = "fact", value_name = "LINE")]
+    pub fact: Vec<String>,
     /// Give or replace a fact, e.g. --set load.bc=0.30lb/in2
     #[arg(long = "set", value_name = "KEY=VALUE")]
     pub set: Vec<String>,

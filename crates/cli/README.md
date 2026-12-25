@@ -229,7 +229,24 @@ backsight fit bc tikka.toml eldm-140.toml zero-100yd.toml @std --observe "distan
 
 ## Files
 
-TOML, one table per subject. Every value is a string with its unit.
+A file whose name does not end in `.toml` holds fact lines, the same lines the commands print:
+
+```
+# zero-100yd.facts
+height at 100yd = 0in
+right at 100yd  = 0in
+```
+
+Each line is one of:
+
+- a fact, `SUBJECT = VALUE [+- SIGMA]`, where the subject is a key (`load.bc`) or a measure at a place (`height at 100yd`). Write `:=` in place of `=` to replace what was said about the subject before. Prefix a measure with a shot's name to put it in that shot. A value of `free` or `none` says nothing, so output reads back in;
+- a question, `? distance at far zero`;
+- a shot, `shot moved changes rifle.elevation`;
+- `drop SUBJECT`, which removes what was said about a key (or `wind`, or `weather`) or a measure at a place.
+
+`#` starts a comment. `--fact LINE` adds one line after the files, so `--fact "load.bc := 0.3"` replaces the BC and `--fact "drop right at 100yd"` frees the windage zero. Two facts about one key are still refused, as in TOML.
+
+A `.toml` file uses one table per subject. Every value is a string with its unit.
 
 A zero is not part of the rifle: it belongs to a rifle with one load, in one kind of weather. It is two observations, the bullet on the point of aim in height and windage, so it goes in a file of its own that you pass with the rifle and load, like `samples/zero-100yd.toml`:
 

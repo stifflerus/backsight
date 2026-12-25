@@ -121,6 +121,82 @@ fn table_matches_the_core_library() {
 }
 
 #[test]
+fn fact_lines_say_what_toml_says() {
+    let facts = [
+        ("rifle.facts", "rifle.sight_height = 1.9 in # to the bore\n"),
+        (
+            "load.facts",
+            "load.drag = G7\nload.bc = 0.315\nload.velocity = 2710 fps\nload.mass = 140 gr\n",
+        ),
+        (
+            "zero.facts",
+            "height at 100 yd = 0 in\nright at 100 yd = 0 in\n",
+        ),
+    ];
+    let d = dir("facts", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    for (name, text) in facts {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+    let toml = run(&d, &args(&["table"], &[]));
+    let lines = run(
+        &d,
+        &["table", "rifle.facts", "load.facts", "zero.facts", "@std"],
+    );
+    assert!(toml.ok && lines.ok, "{}{}", toml.err, lines.err);
+    assert_eq!(toml.out, lines.out);
+    // --fact adds a line; := replaces; drop removes; ? asks.
+    let r = run(
+        &d,
+        &[
+            "solve",
+            "rifle.facts",
+            "load.facts",
+            "zero.facts",
+            "@std",
+            "--fact",
+            "load.bc := 0.3",
+            "--fact",
+            "? velocity at 500yd",
+        ],
+    );
+    assert!(r.ok, "{}", r.err);
+    assert!(
+        r.err.contains("note: replaced load.bc = \"0.3\""),
+        "{}",
+        r.err
+    );
+    let slower = number_of(&r.out, "velocity at 500yd");
+    let r = run(
+        &d,
+        &[
+            "solve",
+            "rifle.facts",
+            "load.facts",
+            "zero.facts",
+            "@std",
+            "--fact",
+            "? velocity at 500yd",
+        ],
+    );
+    assert!(number_of(&r.out, "velocity at 500yd") > slower, "{}", r.out);
+    let r = run(
+        &d,
+        &[
+            "solve",
+            "rifle.facts",
+            "load.facts",
+            "zero.facts",
+            "@std",
+            "--fact",
+            "drop right at 100yd",
+        ],
+    );
+    assert!(r.out.contains("rifle.azimuth = free # "), "{}", r.out);
+    let r = run(&d, &["solve", "rifle.facts", "--fact", "load.bc = 0.3 0.4"]);
+    assert!(!r.ok && r.err.contains("--fact: load.bc: "), "{}", r.err);
+}
+
+#[test]
 fn bc_is_recovered_from_drops() {
     let t = truth();
     let day = format!(

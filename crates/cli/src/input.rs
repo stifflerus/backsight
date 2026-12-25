@@ -439,6 +439,9 @@ pub struct ObservationIn {
     pub source: Source,
     /// Which shot it was made in: 0 for the first.
     pub shot: usize,
+    /// The name of that shot, empty for the first. A line may name a shot
+    /// declared after it, so the number is found once every line is in.
+    pub shot_name: String,
 }
 
 /// A shot after the first, sharing its inputs except those it changes:
@@ -509,6 +512,8 @@ pub struct Spec {
     pub shots: Vec<ShotIn>,
     /// What the command line changed, for the report.
     pub notes: Vec<String>,
+    /// Questions asked in files or with `--fact "? ..."`, and where.
+    pub asks: Vec<(String, Source)>,
 }
 
 type V = Option<Spanned<toml::Value>>;
@@ -798,6 +803,7 @@ fn read_contents(
                     text: format!("{} {} at {}", observed.name(), text.trim(), at_text.trim()),
                     source,
                     shot: 0,
+                    shot_name: String::new(),
                 });
             }
         }
@@ -859,7 +865,156 @@ pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, St
         text: text.trim().to_string(),
         source,
         shot: 0,
+        shot_name: String::new(),
     })
+}
+
+/// An observation from its parts, as a fact line gives them: the measure,
+/// its value and the place, and the line as written.
+pub fn observation(
+    measure: &str,
+    value: &str,
+    place: &str,
+    written: &str,
+    source: Source,
+) -> Result<ObservationIn, String> {
+    let err = |e: String| format!("{source}: \"{written}\": {e}");
+    let observed = Observed::from_name(measure).ok_or_else(|| {
+        let names: Vec<_> = OBSERVED.iter().map(|o| o.name()).collect();
+        err(format!(
+            "unknown measure \"{measure}\"; the measures are {}",
+            names.join(", ")
+        ))
+    })?;
+    let value = units::parse(value, observed.dim()).map_err(err)?;
+    let at = At::parse(place).map_err(err)?;
+    check_observation(observed, at).map_err(err)?;
+    Ok(ObservationIn {
+        at,
+        observed,
+        value,
+        text: written.to_string(),
+        source,
+        shot: 0,
+        shot_name: String::new(),
+    })
+}
+
+/// Whether a file holds fact lines rather than TOML.
+fn is_facts_file(name: &str) -> bool {
+    !name.starts_with('@') && !name.to_ascii_lowercase().ends_with(".toml")
+}
+
+/// Adds a fact about a key. Two facts about one key, or the same thing
+/// given two ways, are refused.
+pub fn add(spec: &mut Spec, entry: Entry) -> Result<(), String> {
+    if let Some(old) = spec.given.get(&entry.key) {
+        return Err(format!(
+            "{} is given twice:\n  {}\n  {}",
+            entry.key.path(),
+            describe(old),
+            describe(&entry)
+        ));
+    }
+    if let Some(rival) = rivals(entry.key).iter().find_map(|r| spec.given.get(r)) {
+        return Err(format!(
+            "the same thing is given two ways:\n  {}\n  {}",
+            describe(rival),
+            describe(&entry)
+        ));
+    }
+    spec.given.insert(entry.key, entry);
+    Ok(())
+}
+
+/// Puts a fact about a key in place of whatever was said about it, or
+/// about the same thing in another way.
+pub fn replace(spec: &mut Spec, entry: Entry) -> Result<(), String> {
+    let key = entry.key;
+    if matches!(key, Key::WindFromRight | Key::WindHead) {
+        split_polar_wind(&mut spec.given)?;
+    }
+    for k in std::iter::once(key).chain(rivals(key).iter().copied()) {
+        if let Some(old) = spec.given.remove(&k) {
+            spec.notes.push(format!(
+                "replaced {} (was {})",
+                path_and_value(key, &entry.text),
+                describe(&old)
+            ));
+        }
+    }
+    spec.given.insert(key, entry);
+    Ok(())
+}
+
+/// The keys a name covers: one key, with any that give the same thing
+/// another way, or every part of `wind` or `weather`.
+fn keys_of(spec: &mut Spec, path: &str) -> Result<Vec<Key>, String> {
+    Ok(match path {
+        "wind" => vec![
+            Key::WindSpeed,
+            Key::WindFrom,
+            Key::WindFromRight,
+            Key::WindHead,
+        ],
+        // Every part of the weather the solver can find; not the altitude,
+        // which only places a sea-level pressure.
+        "weather" => vec![
+            Key::Temperature,
+            Key::StationPressure,
+            Key::SeaLevelPressure,
+            Key::Humidity,
+        ],
+        _ => {
+            let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
+            if matches!(key, Key::WindFromRight | Key::WindHead) {
+                split_polar_wind(&mut spec.given)?;
+            }
+            std::iter::once(key)
+                .chain(rivals(key).iter().copied())
+                .collect()
+        }
+    })
+}
+
+/// Removes every fact about a key, or about `wind` or `weather`, so that
+/// what the solver can find becomes unknown.
+pub fn drop_keys(spec: &mut Spec, path: &str) -> Result<(), String> {
+    let mut removed = false;
+    for k in keys_of(spec, path)? {
+        if let Some(old) = spec.given.remove(&k) {
+            spec.notes
+                .push(format!("dropped {path} (was {})", describe(&old)));
+            removed = true;
+        }
+    }
+    if !removed {
+        spec.notes
+            .push(format!("{path} was not given, so there is nothing to drop"));
+    }
+    Ok(())
+}
+
+/// Numbers the shots that observations name, now that every shot is
+/// declared.
+fn name_shots(spec: &mut Spec) -> Result<(), String> {
+    let names: Vec<String> = spec.shots.iter().map(|s| s.name.clone()).collect();
+    for o in &mut spec.observations {
+        if o.shot_name.is_empty() {
+            continue;
+        }
+        o.shot = 1 + names
+            .iter()
+            .position(|n| *n == o.shot_name)
+            .ok_or_else(|| {
+                format!(
+                    "{}: \"{}\": there is no shot named {}; declare one with \
+                 \"shot {} changes KEY\"",
+                    o.source, o.text, o.shot_name, o.shot_name
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// Reads a problem file, or a preset if `name` starts with `@`.
@@ -970,6 +1125,8 @@ pub struct Changes {
     /// Shots after the first, each with what gave it: `--shot` or a
     /// command.
     pub shots: Vec<(String, String)>,
+    /// Fact lines, each with what gave it: `--fact` or a command.
+    pub facts: Vec<(String, String)>,
 }
 
 /// Reads every source and applies the command line.
@@ -981,29 +1138,30 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         drop,
         observe,
         shots,
+        facts,
     } = changes;
     let mut spec = Spec::default();
     for name in names {
+        if is_facts_file(name) {
+            let text = std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            for (i, line) in text.lines().enumerate() {
+                let source = Source::File {
+                    path: name.clone(),
+                    line: i + 1,
+                };
+                crate::facts::apply(&mut spec, line, source)?;
+            }
+            continue;
+        }
         let contents = read(name)?;
         for entry in contents.entries {
-            if let Some(old) = spec.given.get(&entry.key) {
-                return Err(format!(
-                    "{} is given twice:\n  {}\n  {}",
-                    entry.key.path(),
-                    describe(old),
-                    describe(&entry)
-                ));
-            }
-            if let Some(rival) = rivals(entry.key).iter().find_map(|r| spec.given.get(r)) {
-                return Err(format!(
-                    "the same thing is given two ways:\n  {}\n  {}",
-                    describe(rival),
-                    describe(&entry)
-                ));
-            }
-            spec.given.insert(entry.key, entry);
+            add(&mut spec, entry)?;
         }
         spec.observations.extend(contents.observations);
+    }
+    for (text, from) in facts {
+        crate::facts::apply(&mut spec, text, Source::Flag(from.clone()))?;
     }
 
     let mut overridden = Vec::new();
@@ -1133,9 +1291,11 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         let shot = spec.shot_index(name, text)?;
         let mut o = parse_observation(rest, Source::Flag(from.clone()))?;
         o.shot = shot;
+        o.shot_name = name.unwrap_or_default().to_string();
         o.text = text.trim().to_string();
         spec.observations.push(o);
     }
+    name_shots(&mut spec)?;
     Ok(spec)
 }
 
