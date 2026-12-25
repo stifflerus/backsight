@@ -259,3 +259,14 @@ Free             what would fix it
   BC             give load.bc, or observe at more distances
   head/tailwind  give a wind, use @calm, or observe windage
 ```
+
+When no answer is found, every fact that is not met is listed, with what the bullet did instead in the same quantity:
+
+```
+error: no answer found: the first trajectory tried does not meet
+  "distance 900yd at mach 5" (--observe)
+    mach: from 2.43 down to 0.42, in 30 s of flight (settings.max_time)
+  A longer time limit or different starting values might.
+```
+
+This does not mean that there is no answer. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. If the first trajectory gets to every place but the solver ends up somewhere that does not fit, the message says "the closest fit from this starting point" and lists what that fit misses, including any value given with an uncertainty that it had to move too far. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer.

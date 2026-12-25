@@ -3,7 +3,9 @@
 use crate::build::{Built, Label, name_of};
 use crate::input::{At, Key, Observed, Spec};
 use crate::units::{plain, to_unit, to_unit_difference};
-use backsight_core::{Analysis, Error, Event, Measure, Quantity, Solution, Status};
+use backsight_core::{
+    Analysis, Constraint, Error, Event, INCONSISTENT_SIGMAS, Measure, Quantity, Solution, Status,
+};
 use clap::ValueEnum;
 use std::fmt::Write;
 
@@ -431,9 +433,7 @@ pub fn error(e: Error) -> String {
                 .into()
         }
         Error::Unreachable => {
-            "no values of the unknowns reach the observations\n  a target may be out of range, \
-             or the data may be wrong"
-                .into()
+            "no answer found: the closest fit from this starting point misses an observation".into()
         }
         Error::NoConvergence => "the solver did not settle on an answer".into(),
         Error::AtBound(q) => format!(
@@ -444,63 +444,167 @@ pub fn error(e: Error) -> String {
     }
 }
 
-/// Why the starting trajectory misses an observation, when solving fails
-/// with [`Error::NotReached`]: which observation, and whether a longer
-/// `settings.max_time` could help at all. `None` if every observation is
-/// reached from the start, so the failure came from somewhere else.
-pub fn unreached(system: System, built: &Built) -> Option<String> {
+/// Explains why solving `built` failed. If the search never got started, or
+/// ended nowhere, this lists every fact that is not met, with what the
+/// bullet did instead. The search follows one trajectory from one starting
+/// point, so it cannot tell a fact that is impossible from one it did not
+/// find, and must not say that it can.
+pub fn no_answer(system: System, built: &Built, e: Error) -> String {
+    let (tried, unmet) = match e {
+        Error::NotReached => (
+            "the first trajectory tried does not meet",
+            unreached(system, built),
+        ),
+        Error::Unreachable => (
+            "the closest fit from this starting point does not meet",
+            missed(system, built),
+        ),
+        _ => return error(e),
+    };
+    if unmet.is_empty() {
+        return error(e);
+    }
+    let mut out = format!("no answer found: {tried}\n");
+    let mut last = "";
+    for (i, (fact, did)) in unmet.iter().enumerate() {
+        // The two halves of a zero are one fact, and often one reason.
+        if fact != last {
+            let _ = writeln!(out, "  {fact}");
+        } else if unmet[i - 1].1 == *did {
+            continue;
+        }
+        let _ = writeln!(out, "    {did}");
+        last = fact;
+    }
+    out + "  A longer time limit or different starting values might."
+}
+
+/// Every fact whose place the starting trajectory does not get to, each with
+/// what the bullet did in the quantity that defines the place.
+fn unreached(system: System, built: &Built) -> Vec<(String, String)> {
+    let problem = built.problem();
+    built
+        .observations
+        .iter()
+        .zip(&built.labels)
+        .filter(|(o, _)| problem.model(o.at, o.measure) == Err(Error::NotReached))
+        .filter_map(|(o, l)| {
+            let did = what_it_did(system, built, o.at)?;
+            Some((format!("{} ({})", l.text, l.source), did))
+        })
+        .collect()
+}
+
+/// What the starting trajectory did in the quantity that defines a place it
+/// did not get to.
+fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> {
     let problem = built.problem();
     let mut shot = problem.shot;
     if let Some(w) = problem.weather {
         shot.atmosphere = w.atmosphere().ok()?;
     }
-    let at = |e: Event<f64>| shot.fly().and_then(|mut f| f.advance_to(e));
-    let (i, o) = built
-        .observations
-        .iter()
-        .enumerate()
-        .find(|(_, o)| at(o.at) == Err(Error::NotReached))?;
-    let what = describe_label(&built.labels[i]);
-    let t = shot.max_time_s;
-    let why = match o.at {
-        // A crossing never made: say what range the measure covered.
-        Event::Crossing(m, _, _) => {
-            let observed = crate::input::Observed::ALL
-                .into_iter()
-                .find(|&o| crate::build::measure(o) == m)?;
-            let e = shot.fly().and_then(|mut f| f.extent(m)).ok()?;
-            let (unit, _) = system.observed_unit(observed);
-            let v = |x: f64| crate::ask::value_text(x, unit);
-            let (first, last, min, max) = (v(e.first), v(e.last), v(e.min), v(e.max));
-            let range = if min == max {
-                format!("stayed at {min}")
-            } else if (first == min && last == max) || (first == max && last == min) {
-                format!("ran from {first} to {last}")
-            } else {
-                format!("ran from {first} to {last}, staying between {min} and {max}")
-            };
-            format!(
-                "the {} {range} over the whole flight, {} s (settings.max_time)",
-                crate::ask::noun(observed),
-                plain(t)
-            )
+    let time = format!("{} s of flight (settings.max_time)", plain(shot.max_time_s));
+    let extent = |m: Measure| shot.fly().and_then(|mut f| f.extent(m)).ok();
+    let (measure, target) = match at {
+        Event::Time(_) => return Some(format!("time: followed for {time}")),
+        Event::MaxOrdinate | Event::Apex => {
+            return Some(format!("height: no highest point, in {time}"));
         }
-        Event::MaxOrdinate | Event::Apex => "the bullet never reaches a highest point".into(),
-        // A distance or time beyond the flight: say where the flight ended.
-        _ => {
-            let end = at(Event::Time(t)).ok()?;
+        Event::Distance(_) => {
+            // The farthest point, not the last: a headwind can blow a falling
+            // bullet back.
             let d = system.distance();
-            format!(
-                "within settings.max_time ({} s) the bullet gets only to {} {d}, \
-                 {} {d} below the line of sight, at mach {}",
-                plain(t),
-                fixed(to_unit(end.position_m.x, d), 0),
-                fixed(to_unit(-end.position_m.y, d), 0),
-                fixed(end.mach, 2)
-            )
+            let far = to_unit(extent(Measure::DistanceM)?.max, d);
+            return Some(format!(
+                "distance: farthest {} {d}, in {time}",
+                fixed(far, 0)
+            ));
         }
+        Event::Crossing(m, target, _) => (m, target),
     };
-    Some(format!("{what} is never reached: {why}"))
+    let observed = Observed::ALL
+        .into_iter()
+        .find(|&o| crate::build::measure(o) == measure)?;
+    let e = match measure {
+        // A flight knows no mass, so its energy comes from its speed.
+        Measure::EnergyJ => {
+            let mass = built.mass_kg?;
+            let energy = |v: f64| 0.5 * mass * v * v;
+            let e = extent(Measure::SpeedMps)?;
+            backsight_core::Extent {
+                min: energy(e.min),
+                max: energy(e.max),
+                first: energy(e.first),
+                last: energy(e.last),
+                ..e
+            }
+        }
+        m => extent(m)?,
+    };
+    let (unit, _) = system.observed_unit(observed);
+    let v = |x: f64| crate::ask::value_text(x, unit);
+    let (first, last, min, max) = (v(e.first), v(e.last), v(e.min), v(e.max));
+    // So close that the two read the same.
+    let short = if v(target) == max || v(target) == min {
+        "just short of "
+    } else {
+        ""
+    };
+    let did = if min == max {
+        format!("stayed at {min}")
+    } else if first == max && last == min {
+        format!("from {first} down to {last}")
+    } else if first == min && last == max {
+        format!("from {first} up to {last}")
+    } else if target > e.max {
+        format!("highest {short}{max}")
+    } else if target < e.min {
+        format!("lowest {short}{min}")
+    } else {
+        format!("from {first} to {last}, staying between {min} and {max}")
+    };
+    Some(format!("{}: {did}, in {time}", observed.name()))
+}
+
+/// Every fact the best fit found misses by more than
+/// [`INCONSISTENT_SIGMAS`], each with the value it has there instead.
+fn missed(system: System, built: &Built) -> Vec<(String, String)> {
+    let problem = built.problem();
+    let Ok(closest) = problem.closest() else {
+        return Vec::new();
+    };
+    closest
+        .residuals()
+        .iter()
+        .filter(|r| r.normalized().abs() > INCONSISTENT_SIGMAS)
+        .filter_map(|r| match r.constraint {
+            Constraint::Observation(i) => {
+                let (o, l) = (&built.observations[i], &built.labels[i]);
+                let (unit, _) = system.observed_unit(l.observed);
+                let did = format!(
+                    "{}: {}, not {}",
+                    l.observed.name(),
+                    crate::ask::value_text(o.value + r.misfit, unit),
+                    crate::ask::value_text(o.value, unit)
+                );
+                Some((format!("{} ({})", l.text, l.source), did))
+            }
+            Constraint::Prior(i) => {
+                let u = &built.unknowns[i];
+                let g = built.given.iter().find(|g| g.quantity == u.quantity)?;
+                let name = name_of(u.quantity);
+                let value = closest.estimates()[i].value;
+                Some((
+                    format!("{name} \"{}\" ({})", g.text, g.source),
+                    format!(
+                        "{name}: {}, not {}",
+                        format_quantity(system, u.quantity, value, None),
+                        format_quantity(system, u.quantity, g.value, None)
+                    ),
+                ))
+            }
+        })
+        .collect()
 }
 
 /// The key a user gives for a value the core names, where there is one.

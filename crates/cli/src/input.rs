@@ -437,6 +437,8 @@ pub struct ObservationIn {
     pub at: At,
     pub observed: Observed,
     pub value: Value,
+    /// The whole observation as written: `velocity 2600fps at 100yd`.
+    pub text: String,
     pub source: Source,
 }
 
@@ -743,6 +745,7 @@ fn read_contents(
                     at,
                     observed,
                     value,
+                    text: format!("{} {} at {}", observed.name(), text.trim(), at_text.trim()),
                     source,
                 });
             }
@@ -802,6 +805,7 @@ pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, St
         at,
         observed,
         value,
+        text: text.trim().to_string(),
         source,
     })
 }

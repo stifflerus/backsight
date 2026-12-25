@@ -74,6 +74,8 @@ pub struct Label {
     pub observed: Observed,
     pub at: At,
     pub zero: bool,
+    /// The fact as the user wrote it.
+    pub text: String,
     pub source: Source,
 }
 
@@ -390,6 +392,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
                 observed,
                 at: At::DistanceM(d, crate::units::unit_of(&zero.text).unwrap_or("m")),
                 zero: true,
+                text: format!("{} = \"{}\"", Key::Zero.path(), zero.text),
                 source: zero.source.clone(),
             });
         }
@@ -413,6 +416,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
             observed: o.observed,
             at: o.at,
             zero: false,
+            text: format!("\"{}\"", o.text),
             source: o.source.clone(),
         });
     }

@@ -125,12 +125,9 @@ pub fn solved<T>(
         return Err("a question involving energy needs load.mass".into());
     }
     let problem = built.problem();
-    let solution = problem.solve().map_err(|e| match e {
-        backsight_core::Error::NotReached => {
-            report::unreached(inputs.system(), &built).unwrap_or_else(|| report::error(e))
-        }
-        _ => report::error(e),
-    })?;
+    let solution = problem
+        .solve()
+        .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
     report::require_determined(&spec, &solution)?;
     if inputs.strict && fails_check(solution.status()) {
         fail_check();

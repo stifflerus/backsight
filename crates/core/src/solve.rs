@@ -46,7 +46,8 @@ pub enum Status {
     Underdetermined,
     /// No values fit every constraint: see [`Solution::worst`]. Only possible
     /// with more constraints than unknowns; with fewer, a misfit is a dead end
-    /// and [`Problem::solve`] fails with [`Error::Unreachable`].
+    /// and [`Problem::solve`] fails with [`Error::Unreachable`]. Then
+    /// [`Problem::closest`] gives this status.
     Inconsistent,
 }
 
@@ -221,6 +222,23 @@ impl<'a, R: Real> Problem<'a, R> {
     /// contradictory data: it ends [`Status::Inconsistent`] at the best fit
     /// found, so the misfits can be seen.
     pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
+        self.search(false)
+    }
+
+    /// Where [`solve`](Self::solve) got to when it fails with
+    /// [`Error::Unreachable`]: the best fit found from the starting point, as
+    /// a solution with [`Status::Inconsistent`], so that
+    /// [`Solution::residuals`] can say which constraints it misses and by how
+    /// much. In every other case this is the same as `solve`.
+    ///
+    /// It says nothing about whether another starting point would do better.
+    pub fn closest(&self) -> Result<Solution<'a, R>, Error> {
+        self.search(true)
+    }
+
+    /// Solves. `dead_end` says whether a best fit that meets no constraint is
+    /// a solution, with [`Status::Inconsistent`], or an error.
+    fn search(&self, dead_end: bool) -> Result<Solution<'a, R>, Error> {
         let Start {
             base,
             mut fit,
@@ -443,7 +461,7 @@ impl<'a, R: Real> Problem<'a, R> {
         solution.status = if inconsistent {
             // With no more constraints than unknowns, consistent data always
             // fits exactly: missing is a dead end, not a contradiction.
-            if rows <= n {
+            if rows <= n && !dead_end {
                 return Err(Error::Unreachable);
             }
             Status::Inconsistent

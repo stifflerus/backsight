@@ -715,27 +715,121 @@ fn energy_needs_a_mass() {
 // ---- observations and fitting ----
 
 #[test]
-fn points_never_reached_say_which_and_why() {
-    // A crossing never made gives the range its measure covered: the
-    // bullet starts below mach 5, so it never slows through it.
+fn facts_not_met_are_listed_with_what_the_bullet_did() {
+    let first = "no answer found: the first trajectory tried does not meet";
+    let hint = "A longer time limit or different starting values might.";
+    let limit = "in 30 s of flight (settings.max_time)";
+    // Each kind of fact is answered in its own quantity.
     std_run(
-        "never-mach",
+        "unmet-mach",
         "fit bc",
         &["--observe", "distance 900yd at mach 5"],
     )
-    .fails_with("distance at mach 5 (--observe) is never reached")
-    .fails_with("the Mach number ran from 2.43 to");
+    .fails_with(first)
+    .fails_with("\n  \"distance 900yd at mach 5\" (--observe)\n    mach: from 2.43 down to 0.4")
+    .fails_with(limit)
+    .fails_with(hint);
+    // Nothing here needs a zero.
     std_run(
-        "never-rise",
+        "unmet-rise",
         "solve",
-        &["--observe", "velocity 100fps at rising to 100in"],
+        &[
+            "--drop",
+            "rifle.zero.height",
+            "--observe",
+            "distance 600yd at rising to 20ft",
+        ],
     )
-    .fails_with("velocity at rising to 100 in (--observe) is never reached")
-    .fails_with("the height ran from -1.9 in to");
-    // Beyond reach: the time limit is named, with how far the bullet got.
-    std_run("never-far", "zero", &["--set", "rifle.zero=10000yd"])
-        .fails_with("zero (height) at 10000 yd (--set) is never reached")
-        .fails_with("within settings.max_time (30 s) the bullet gets only to");
+    .fails_with("\n  \"distance 600yd at rising to 20ft\" (--observe)\n    height: highest ");
+    // As the hint says, another start can find it: about 0.9 degrees.
+    std_run(
+        "unmet-rise",
+        "solve",
+        &[
+            "--drop",
+            "rifle.zero.height",
+            "--observe",
+            "distance 600yd at rising to 20ft",
+            "--set",
+            "rifle.elevation=1deg+-5deg",
+        ],
+    )
+    .ok()
+    .line("elevation", "55.7 moa");
+    // Every one is listed, and the two halves of a zero only once.
+    let r = std_run(
+        "unmet-all",
+        "solve",
+        &[
+            "--set",
+            "rifle.zero=10000yd",
+            "--observe",
+            "height -5yd at 40s",
+            "--observe",
+            "time 1s at energy=9000ft-lb",
+            "--observe",
+            "velocity 2000fps at 300yd",
+        ],
+    )
+    .fails_with("\n  rifle.zero = \"10000yd\" (--set)\n    distance: farthest 60")
+    .fails_with("\n  \"height -5yd at 40s\" (--observe)\n    time: followed for 30 s")
+    .fails_with(
+        "\n  \"time 1s at energy=9000ft-lb\" (--observe)\n    energy: from 2283 ft-lb down",
+    );
+    assert_eq!(r.err.matches("rifle.zero").count(), 1, "{}", r.err);
+    assert!(!r.err.contains("300yd"), "{}", r.err);
+    // check says the same.
+    std_run("unmet-check", "check", &["--set", "rifle.zero=10000yd"])
+        .fails_with(first)
+        .fails_with("distance: farthest 60");
+}
+
+#[test]
+fn a_distance_not_reached_gives_the_farthest_point_not_the_last() {
+    // A headwind blows the falling bullet back: 6556 yd out at 60 s, but
+    // 6303 yd at 100 s.
+    let d = dir("blown-back", &[]);
+    let farthest = |time: &str| -> f64 {
+        let r = run_in(
+            &d,
+            &[
+                "zero",
+                "tikka.toml",
+                "eldm-140.toml",
+                "@level",
+                "@icao",
+                "--set",
+                "wind.from_right=0mph",
+                "--set",
+                "wind.head=20mph",
+                "--set",
+                "rifle.zero=10000yd",
+                "--set",
+                time,
+            ],
+        )
+        .fails_with("farthest");
+        let rest = r.err.split("farthest ").nth(1).unwrap();
+        rest.split(' ').next().unwrap().parse().unwrap()
+    };
+    assert!(farthest("settings.max_time=100s") >= farthest("settings.max_time=60s"));
+}
+
+#[test]
+fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
+    std_run(
+        "dead-end",
+        "fit bc",
+        &["--observe", "elevation -5mil at 600yd"],
+    )
+    .fails_with("no answer found: the closest fit from this starting point does not meet")
+    .fails_with("\n  rifle.zero = \"100yd\" (tikka.toml:4)\n    height: ")
+    .fails_with("\n  \"elevation -5mil at 600yd\" (--observe)\n    elevation: ")
+    .fails_with("\n  muzzle velocity \"2710fps+-15\" (eldm-140.toml:6)\n    muzzle velocity: ");
+}
+
+#[test]
+fn a_bullet_that_starts_slow_never_slows_through_mach_1() {
     // events says a slow bullet starts below mach 1.2 and 1.0.
     std_run("never-slow", "events", &["--set", "load.velocity=1100fps"])
         .ok()
@@ -752,7 +846,7 @@ fn malformed_observations_are_refused() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("no values of the unknowns reach the observations");
+    .fails_with("no answer found: the closest fit");
 }
 
 #[test]

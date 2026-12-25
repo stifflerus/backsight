@@ -232,7 +232,10 @@ fn run(cli: Cli) -> Result<String, String> {
             let changes = commands::changes(&inputs, &commands::Plan::default());
             let spec = input::gather(&inputs.files, &changes)?;
             let built = build::build_for_check(&spec)?;
-            let analysis = built.problem().analyse().map_err(report::error)?;
+            let analysis = built
+                .problem()
+                .analyse()
+                .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
             if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
                 commands::fail_check();
             }

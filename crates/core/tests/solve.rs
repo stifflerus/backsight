@@ -201,6 +201,14 @@ fn u6_low_and_high_arcs() {
     p.observations = &obs;
     p.arc = Arc::Low;
     assert_eq!(p.solve().err(), Some(Error::Unreachable));
+    // The closest it got says what is missed, and by how much.
+    let closest = p.closest().unwrap();
+    assert_eq!(closest.status(), Status::Inconsistent);
+    let missed = closest.worst().unwrap();
+    assert_eq!(missed.constraint, Constraint::Observation(0));
+    let height = closest.shot().unwrap().at_distance(1000.0).unwrap();
+    close(height.position_m.y, 5000.0 + missed.misfit, 1e-3);
+    assert!(missed.misfit < -1000.0, "{}", missed.misfit);
 }
 
 #[test]
