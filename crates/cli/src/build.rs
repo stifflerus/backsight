@@ -58,8 +58,8 @@ pub struct Given {
     pub quantity: Quantity,
     /// What it is called in reports.
     pub name: &'static str,
-    /// The uncertainty given with it, if any.
-    pub sigma: Option<f64>,
+    /// No uncertainty was given, so it has the default one.
+    pub default_sigma: bool,
     pub text: String,
     pub source: Source,
 }
@@ -102,22 +102,43 @@ pub struct Built {
     max_time_s: Option<f64>,
 }
 
+/// The 1σ a value given without one gets: what is typical of how it is
+/// measured or known. Write `+-0` to make a value exact.
+pub fn default_sigma(key: Key, si: f64) -> f64 {
+    match key {
+        Key::Velocity => 0.01 * si.abs(),
+        Key::Bc => 0.05 * si.abs(),
+        Key::Mass => 0.005 * si.abs(),
+        Key::SightHeight => 0.001,
+        Key::Elevation | Key::Azimuth => 1e-4,
+        Key::LookAngle => 0.5f64.to_radians(),
+        Key::WindSpeed | Key::WindFromRight | Key::WindHead => 1.0,
+        Key::WindFrom => 30f64.to_radians(),
+        Key::Temperature => 1.0,
+        Key::StationPressure | Key::SeaLevelPressure => 100.0,
+        Key::Humidity => 0.1,
+        Key::Altitude => 10.0,
+        Key::Zero | Key::Drag | Key::Step | Key::MaxTime => 0.0,
+    }
+}
+
 fn entry_given(
     subject: Subject<f64>,
     quantity: Quantity,
     e: &Entry,
     value: f64,
     sigma: Option<f64>,
+    default: f64,
 ) -> Given {
     Given {
         fact: Fact {
             subject,
             value,
-            sigma: sigma.unwrap_or(0.0),
+            sigma: sigma.unwrap_or(default),
         },
         quantity,
         name: name_of(quantity),
-        sigma,
+        default_sigma: sigma.is_none(),
         text: e.text.clone(),
         source: e.source.clone(),
     }
@@ -131,7 +152,9 @@ fn given(spec: &Spec, q: Quantity) -> Result<(Vec<Given>, Option<f64>), String> 
     let direct = |key: Key, sign: f64| {
         g.get(&key).map(|e| {
             let v = e.number();
-            let given = entry_given(Subject::Input(q), q, e, sign * v.si, v.sigma.map(f64::abs));
+            let sigma = v.sigma.map(f64::abs);
+            let default = default_sigma(key, v.si);
+            let given = entry_given(Subject::Input(q), q, e, sign * v.si, sigma, default);
             (vec![given], Some(sign * v.si))
         })
     };
@@ -182,6 +205,7 @@ fn given(spec: &Spec, q: Quantity) -> Result<(Vec<Given>, Option<f64>), String> 
                         e,
                         v.si,
                         v.sigma,
+                        default_sigma(Key::SeaLevelPressure, v.si),
                     );
                     fact.name = "sea-level pressure";
                     (vec![fact], Some(station))
@@ -195,7 +219,8 @@ fn given(spec: &Spec, q: Quantity) -> Result<(Vec<Given>, Option<f64>), String> 
 /// A wind given by speed and direction: where the crosswind and tailwind
 /// start, and two facts: the speed from that direction, and no wind across
 /// it. Unlike a speed and an angle, both are smooth in the crosswind and
-/// tailwind, even when there is no wind.
+/// tailwind, even when there is no wind. The uncertainty of the direction
+/// becomes one of the wind across it.
 fn polar_given(
     g: &std::collections::BTreeMap<Key, Entry>,
 ) -> Result<Option<(f64, f64, Vec<Given>)>, String> {
@@ -205,28 +230,35 @@ fn polar_given(
     let (speed, dir) = polar_wind(g)?;
     let e = &g[&Key::WindSpeed];
     let text = format!("{} from {}", e.text, g[&Key::WindFrom].text);
-    let sigma = e.number().sigma.map(f64::abs);
-    let part = |angle: f64, value: f64, sigma: Option<f64>, name: &'static str| {
+    let speed_sigma = speed.sigma.map(f64::abs);
+    let dir_sigma = dir
+        .sigma
+        .unwrap_or_else(|| default_sigma(Key::WindFrom, dir.si));
+    let part = |angle: f64, value: f64, sigma: Option<f64>, default: f64, name: &'static str| {
         let mut out = entry_given(
             Subject::Derived(Derived::WindFromRad(angle)),
             Quantity::CrosswindMps,
             e,
             value,
             sigma,
+            default,
         );
         out.name = name;
         out.text = text.clone();
         out
     };
+    let across = speed.si.abs() * dir_sigma;
+    let (s, d) = (speed.si, dir.si);
     Ok(Some((
-        -speed * dir.sin(),
-        -speed * dir.cos(),
+        -s * d.sin(),
+        -s * d.cos(),
         vec![
-            part(dir, speed, sigma, "wind"),
+            part(d, s, speed_sigma, default_sigma(Key::WindSpeed, s), "wind"),
             part(
-                dir + std::f64::consts::FRAC_PI_2,
+                d + std::f64::consts::FRAC_PI_2,
                 0.0,
-                None,
+                dir.sigma.map(|_| across),
+                across,
                 "wind across that",
             ),
         ],

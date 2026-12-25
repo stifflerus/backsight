@@ -147,7 +147,7 @@ fn bc_is_recovered_from_drops() {
     let bc: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert!((bc - 0.315).abs() < 0.0015, "{line}");
     assert!(
-        r.out.starts_with("freed") && r.out.contains("4 facts, 3 unknowns, χ² 0.00"),
+        r.out.starts_with("freed") && r.out.contains("10 facts, 9 unknowns, χ² 0.00"),
         "{}",
         r.out
     );
@@ -173,8 +173,11 @@ fn check_counts_what_is_free() {
         r.out,
         r.err
     );
-    assert!(r.out.contains("look angle \"0 deg\" (@level)"));
-    assert!(r.out.contains("sight height \"1.9 in\" (rifle.toml:2)"));
+    assert!(r.out.contains("look angle \"0 deg +-0\" (@level)"));
+    assert!(
+        r.out
+            .contains("sight height \"1.9 in\" (rifle.toml:2, a prior)")
+    );
 
     let r = run(&d, &["check", "rifle.toml", "load.toml", "@level", "@icao"]);
     assert!(
@@ -416,10 +419,18 @@ fn a_wind_by_speed_and_direction_is_two_facts() {
             .map(str::to_owned)
     };
     assert_eq!(answer(&polar), answer(&parts));
-    // No wind at all, by speed, solves too, and the speed can be uncertain.
-    let calm = windage(&["--set", "wind.speed=0 mph", "--set", "wind.from=9 o'clock"]);
+    // No wind at all, by speed, solves too. Exact, it is @calm; without a
+    // ±, the speed has its default 1 m/s.
+    let calm = windage(&[
+        "--set",
+        "wind.speed=0 mph +-0",
+        "--set",
+        "wind.from=9 o'clock +-0",
+    ]);
     let none = windage(&["@calm"]);
     assert_eq!(answer(&calm), answer(&none));
+    let rough_calm = windage(&["--set", "wind.speed=0 mph", "--set", "wind.from=9 o'clock"]);
+    assert_ne!(answer(&rough_calm), answer(&none));
     let rough = windage(&[
         "--set",
         "wind.speed=10 mph +- 2",
