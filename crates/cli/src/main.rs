@@ -199,14 +199,14 @@ fn table(args: TableArgs) -> Result<String, String> {
     };
     commands::solved(&args.inputs, &commands::Plan::default(), |run| {
         let columns = if args.show.is_empty() {
-            report::default_columns(system, run.built.mass_kg.is_some())
+            report::default_columns(system, run.built.mass_kg().is_some())
         } else {
             args.show
                 .iter()
                 .map(|c| Column::parse(c, system))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if run.built.mass_kg.is_none() && columns.iter().any(Column::needs_mass) {
+        if run.built.mass_kg().is_none() && columns.iter().any(Column::needs_mass) {
             return Err("the energy column needs load.mass".into());
         }
         let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;

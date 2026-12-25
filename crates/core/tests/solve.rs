@@ -472,7 +472,7 @@ fn single_precision_solves_too() {
                 f.value as f32,
             )
             .with_sigma(5e-5),
-            Subject::Input(_) => unreachable!(),
+            _ => unreachable!(),
         })
         .collect();
     let start = |s: &mut Shot<'static, f64>| {
@@ -603,9 +603,12 @@ fn analyse_counts_freedom_without_solving() {
     assert!(a.is_free(index(&p, Velocity)) && a.is_free(index(&p, Bc)));
     // Every input unknown at once is allowed, for checking.
     p.weather = Some(Weather::from_sea_level_pressure(101_325.0, 0.0, 288.15, 0.5).unwrap());
+    p.mass_kg = Some(0.01);
+    p.altitude_m = Some(0.0);
     p.facts = &obs;
     assert_eq!(p.analyse().unwrap().unknowns, Quantity::COUNT);
-    assert_eq!(p.analyse().unwrap().free_count(), 9);
+    // Mass and altitude change nothing here, so they are free too.
+    assert_eq!(p.analyse().unwrap().free_count(), 11);
 }
 
 #[test]
@@ -756,4 +759,97 @@ fn mach_predictions_carry_an_uncertainty() {
     // A measured Mach number is typically known to ±0.01.
     let o = Fact::measure(at, Measure::Mach, 1.3);
     close(o.sigma, problem::DEFAULT_MACH_SIGMA, 0.0);
+}
+
+#[test]
+fn mass_is_an_input_an_energy_can_find() {
+    let t = truth::<f64>();
+    let mass = 0.009;
+    let energy = 0.5 * mass * t.at_distance(300.0).unwrap().speed_mps().powi(2);
+    let mut p = Problem::new(t);
+    // A rough idea of the mass, and an energy measured to 0.1 %.
+    p.mass_kg = Some(0.01);
+    let facts = fixing(
+        &p,
+        &[],
+        &[
+            Fact::input(Quantity::MassKg, 0.01, 0.002),
+            Fact::measure(Event::distance(300.0), Measure::EnergyJ, energy)
+                .with_sigma(energy * 1e-3),
+        ],
+    );
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    let m = estimate(&sol, Quantity::MassKg);
+    rel(m.value, mass, 2e-3);
+    rel(m.sigma, mass * 1e-3, 0.05);
+    // Without a mass, the problem has none to solve for.
+    p.mass_kg = None;
+    assert_eq!(p.solve().unwrap_err(), Error::InvalidInput("mass_kg"));
+}
+
+#[test]
+fn a_wind_by_speed_and_direction_finds_the_crosswind_and_tailwind() {
+    // 4 m/s from 2 o'clock (60° right of the target).
+    let (speed, from) = (4.0, 60f64.to_radians());
+    let wind = |speed: f64| {
+        [
+            Fact {
+                subject: Subject::Derived(Derived::WindFromRad(from)),
+                value: speed,
+                sigma: 0.0,
+            },
+            Fact {
+                subject: Subject::Derived(Derived::WindFromRad(
+                    from + core::f64::consts::FRAC_PI_2,
+                )),
+                value: 0.0,
+                sigma: 0.0,
+            },
+        ]
+    };
+    let p = Problem::new(truth::<f64>());
+    let facts = wind(speed);
+    let facts = fixing(&p, &[CrosswindMps, TailwindMps], &facts);
+    let mut p = p;
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Determined);
+    close(
+        estimate(&sol, CrosswindMps).value,
+        -speed * from.sin(),
+        1e-6,
+    );
+    close(estimate(&sol, TailwindMps).value, -speed * from.cos(), 1e-6);
+    // No wind at all is no special case: both parts stay smooth.
+    let calm = wind(0.0);
+    let facts = fixing(&p, &[CrosswindMps, TailwindMps], &calm);
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    assert_eq!(sol.status(), Status::Determined);
+    close(estimate(&sol, CrosswindMps).value, 0.0, 1e-6);
+    close(estimate(&sol, TailwindMps).value, 0.0, 1e-6);
+}
+
+#[test]
+fn a_sea_level_pressure_finds_the_station_pressure_from_the_altitude() {
+    let altitude = 1500.0;
+    let expected = Weather::from_sea_level_pressure(101_000.0, altitude, 288.15, 0.0)
+        .unwrap()
+        .station_pressure_pa;
+    let mut p = Problem::new(truth::<f64>());
+    p.weather = Some(Weather::from_sea_level_pressure(101_325.0, 0.0, 288.15, 0.5).unwrap());
+    p.altitude_m = Some(altitude);
+    let slp = Fact {
+        subject: Subject::Derived(Derived::SeaLevelPressurePa),
+        value: 101_000.0,
+        sigma: 0.0,
+    };
+    let facts = fixing(&p, &[StationPressurePa], &[slp]);
+    p.facts = &facts;
+    let sol = p.solve().unwrap();
+    rel(estimate(&sol, StationPressurePa).value, expected, 1e-6);
+    // Without an altitude, there is no sea-level pressure.
+    p.altitude_m = None;
+    assert_eq!(p.solve().unwrap_err(), Error::InvalidInput("altitude_m"));
 }

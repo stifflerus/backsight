@@ -121,7 +121,7 @@ pub fn solved<T>(
         .iter()
         .map(|a| Ask::parse(a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
-    if built.mass_kg.is_none() && asks.iter().any(Ask::needs_mass) {
+    if built.mass_kg().is_none() && asks.iter().any(Ask::needs_mass) {
         return Err("a question involving energy needs load.mass".into());
     }
     let problem = built.problem();
@@ -333,7 +333,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
             format!("velocity {v} at {d}"),
             format!("time s at {d}"),
         ];
-        if built.mass_kg.is_some() {
+        if built.mass_kg().is_some() {
             asks.push(format!(
                 "energy {} at {d}",
                 system.observed_unit(input::Observed::Energy).0
@@ -346,7 +346,7 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
     }
     solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
-        let per = if built.mass_kg.is_some() { 8 } else { 7 };
+        let per = if built.mass_kg().is_some() { 8 } else { 7 };
         let mut groups = Vec::new();
         for block in run.answers.chunks(per) {
             let mut rows = Vec::new();

@@ -50,7 +50,7 @@ U8 is an optimisation rather than an equation, so it is a *should*.
 
 ### 4.1 Problem definition
 
-- **F1** Must describe a problem as a list of facts, each saying that an input or a measure at a point of the trajectory has a value, with a 1σ uncertainty (zero for exact). An input no exact fact fixes is unknown; its valid range bounds the search.
+- **F1** Must describe a problem as a list of facts, each saying that an input, a function of inputs (such as the wind from one direction, or the sea-level pressure) or a measure at a point of the trajectory has a value, with a 1σ uncertainty (zero for exact). An input no exact fact fixes is unknown; its valid range bounds the search.
 - **F2** Must accept equivalent descriptions of the same thing and derive the rest. Examples: air density directly, or from pressure, temperature and humidity; BC, or mass, diameter and form factor.
 - **F3** Must accept facts about the trajectory at a distance, a time, or an event (apex, ground impact, Mach crossing), of: height, drop angle, windage, velocity, time of flight, energy.
 - **F4** Must allow an uncertainty (1 σ) on any fact. An application may fill in a documented typical uncertainty where the user gives none; the core always has one.

@@ -82,11 +82,18 @@ pub enum Quantity {
     StationPressurePa,
     /// Relative humidity, 0 to 1. Needs [`Problem::weather`].
     Humidity,
+    /// Projectile mass. Needs [`Problem::mass_kg`]; it matters only for
+    /// energies.
+    MassKg,
+    /// Altitude of the shooter above sea level. Needs
+    /// [`Problem::altitude_m`]; it matters only for a
+    /// [sea-level pressure](Derived::SeaLevelPressurePa).
+    AltitudeM,
 }
 
 impl Quantity {
     /// Number of quantities.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 13;
 
     /// Every quantity, in registry order: the order of
     /// [`Problem::unknowns`].
@@ -106,6 +113,8 @@ impl Quantity {
             Quantity::TemperatureK => "temperature_k",
             Quantity::StationPressurePa => "station_pressure_pa",
             Quantity::Humidity => "humidity",
+            Quantity::MassKg => "mass_kg",
+            Quantity::AltitudeM => "altitude_m",
         }
     }
 
@@ -123,6 +132,8 @@ impl Quantity {
             Quantity::TemperatureK => (200.0, 340.0),
             Quantity::StationPressurePa => (20_000.0, 120_000.0),
             Quantity::Humidity => (0.0, 1.0),
+            Quantity::MassKg => (1e-5, 100.0),
+            Quantity::AltitudeM => (-1_000.0, 11_000.0),
         }
     }
 
@@ -140,6 +151,8 @@ impl Quantity {
             Quantity::TemperatureK => c(5.0),
             Quantity::StationPressurePa => c(2_000.0),
             Quantity::Humidity => c(0.25),
+            Quantity::MassKg => value.abs() * c(0.02),
+            Quantity::AltitudeM => c(100.0),
         }
     }
 
@@ -214,11 +227,50 @@ pub enum Measure {
     Mach,
 }
 
+/// A function of the inputs that is not a measure of the trajectory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Derived<R> {
+    /// The part of the wind that blows from this direction, in radians
+    /// clockwise from the target: from 0 it is a headwind, from π/2 a wind
+    /// from the right. A wind of speed S from D is S from D and nothing from
+    /// D + π/2, two facts that stay smooth even when S is zero.
+    WindFromRad(R),
+    /// Station pressure corrected to sea level, as in weather reports, using
+    /// [`Quantity::AltitudeM`] and the standard atmosphere.
+    SeaLevelPressurePa,
+}
+
+impl<R: Real> Derived<R> {
+    fn value<D: Real + From<R>>(&self, values: &Values<D>) -> Result<D, Error> {
+        let v = |q: Quantity| values[q.index()];
+        Ok(match *self {
+            Derived::WindFromRad(a) => {
+                let a = D::from(a);
+                -(v(Quantity::CrosswindMps) * a.sin() + v(Quantity::TailwindMps) * a.cos())
+            }
+            Derived::SeaLevelPressurePa => {
+                let station = v(Quantity::StationPressurePa);
+                station / station_pressure(D::from_f64(1.0), v(Quantity::AltitudeM))?
+            }
+        })
+    }
+
+    /// The inputs it depends on, which the problem must have.
+    pub fn needs(&self) -> &'static [Quantity] {
+        match self {
+            Derived::WindFromRad(_) => &[Quantity::CrosswindMps, Quantity::TailwindMps],
+            Derived::SeaLevelPressurePa => &[Quantity::StationPressurePa, Quantity::AltitudeM],
+        }
+    }
+}
+
 /// What a fact is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Subject<R> {
     /// An input of the problem.
     Input(Quantity),
+    /// A function of the inputs.
+    Derived(Derived<R>),
     /// A measure at one point of the trajectory.
     Measure(Measure, Event<R>),
 }
@@ -280,6 +332,12 @@ impl<R: Real> Fact<R> {
         let c = R::from_f64;
         let (measure, at) = match self.subject {
             Subject::Input(q) => return q.weak_sigma(self.value),
+            Subject::Derived(Derived::WindFromRad(_)) => {
+                return Quantity::CrosswindMps.weak_sigma(self.value);
+            }
+            Subject::Derived(Derived::SeaLevelPressurePa) => {
+                return Quantity::StationPressurePa.weak_sigma(self.value);
+            }
             Subject::Measure(m, at) => (m, at),
         };
         match measure {
@@ -319,7 +377,7 @@ impl<R: Real> Fact<R> {
     pub(crate) fn place(&self) -> Option<(Measure, Event<R>)> {
         match self.subject {
             Subject::Measure(m, at) => Some((m, at)),
-            Subject::Input(_) => None,
+            Subject::Input(_) | Subject::Derived(_) => None,
         }
     }
 }
@@ -351,8 +409,13 @@ pub struct Problem<'a, R> {
     pub weather: Option<Weather<R>>,
     /// What is known.
     pub facts: &'a [Fact<R>],
-    /// Projectile mass, needed only for energies.
+    /// Projectile mass, needed only for energies. Without it, the problem
+    /// has no [`Quantity::MassKg`].
     pub mass_kg: Option<R>,
+    /// Altitude above sea level, needed only for a
+    /// [sea-level pressure](Derived::SeaLevelPressurePa). Without it, the
+    /// problem has no [`Quantity::AltitudeM`].
+    pub altitude_m: Option<R>,
     /// Which arc to look for, where it matters.
     pub arc: Arc,
 }
@@ -411,6 +474,7 @@ impl<'a, R: Real> Problem<'a, R> {
             weather: None,
             facts: &[],
             mass_kg: None,
+            altitude_m: None,
             arc: Arc::Low,
         }
     }
@@ -484,6 +548,8 @@ impl<'a, R: Real> Problem<'a, R> {
             Quantity::TemperatureK => Ok(weather()?.temperature_k),
             Quantity::StationPressurePa => Ok(weather()?.station_pressure_pa),
             Quantity::Humidity => Ok(weather()?.humidity),
+            Quantity::MassKg => self.mass_kg.ok_or(Error::InvalidInput("mass_kg")),
+            Quantity::AltitudeM => self.altitude_m.ok_or(Error::InvalidInput("altitude_m")),
         }
     }
 
@@ -611,7 +677,7 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut storage = Storage::new();
         self.fill(values, &mut storage)?;
         let shot = self.assemble(values, &storage)?;
-        let mass = self.mass_kg.map(D::from);
+        let mass = self.mass(values);
 
         let at_distance = |f: &Fact<R>| f.place().and_then(|(_, at)| at.as_distance());
         // Distances can all be found in one pass, nearest first.
@@ -620,6 +686,7 @@ impl<'a, R: Real> Problem<'a, R> {
         for (i, f) in facts.iter().enumerate() {
             match f.subject {
                 Subject::Input(q) => out[i] = values[q.index()],
+                Subject::Derived(d) => out[i] = d.value(values)?,
                 Subject::Measure(..) if at_distance(f).is_some() => {
                     order[count] = i as u8;
                     count += 1;
@@ -664,6 +731,11 @@ impl<'a, R: Real> Problem<'a, R> {
         Ok(())
     }
 
+    /// The mass among `values`, if the problem has one.
+    pub(crate) fn mass<D: Real>(&self, values: &Values<D>) -> Option<D> {
+        self.mass_kg.map(|_| values[Quantity::MassKg.index()])
+    }
+
     /// Checks everything the solver needs beyond what the shot checks itself.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         let check = |ok: bool, name| {
@@ -685,10 +757,16 @@ impl<'a, R: Real> Problem<'a, R> {
                     self.value(q)?;
                     q.name()
                 }
+                Subject::Derived(d) => {
+                    for &q in d.needs() {
+                        self.value(q)?;
+                    }
+                    "fact"
+                }
                 Subject::Measure(m, at) => {
                     let energy_at = matches!(at, Event::Crossing(Measure::EnergyJ, ..));
                     if m == Measure::EnergyJ || energy_at {
-                        check(self.mass_kg.is_some_and(positive), "mass_kg")?;
+                        self.value(Quantity::MassKg)?;
                     }
                     "fact"
                 }
@@ -697,6 +775,7 @@ impl<'a, R: Real> Problem<'a, R> {
             check(f.sigma.is_finite() && f.sigma >= R::zero(), name)?;
             check(positive(f.weight_sigma()), name)?;
         }
+        check(self.mass_kg.is_none_or(positive), "mass_kg")?;
         if let Some(w) = self.weather {
             w.atmosphere()?;
         }
@@ -717,6 +796,8 @@ pub(crate) const ALL: [Quantity; Quantity::COUNT] = [
     Quantity::TemperatureK,
     Quantity::StationPressurePa,
     Quantity::Humidity,
+    Quantity::MassKg,
+    Quantity::AltitudeM,
 ];
 
 pub(crate) fn measure<D: Real>(
