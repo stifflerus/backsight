@@ -356,12 +356,7 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
     }
     for g in &built.given {
         let prior = if g.sigma.is_some() { ", a prior" } else { "" };
-        given(format!(
-            "{} \"{}\" ({}{prior})",
-            name_of(g.quantity),
-            g.text,
-            g.source
-        ));
+        given(format!("{} \"{}\" ({}{prior})", g.name, g.text, g.source));
     }
     let unknowns = built.unknowns();
     let open: Vec<(Quantity, bool)> = unknowns
@@ -491,7 +486,7 @@ fn unreached(system: System, built: &Built) -> Vec<(String, String)> {
         .zip(&built.labels)
         .filter_map(|(o, l)| match o.subject {
             backsight_core::Subject::Measure(m, at) => Some((m, at, l)),
-            backsight_core::Subject::Input(_) => None,
+            _ => None,
         })
         .filter(|&(m, at, _)| problem.model(at, m) == Err(Error::NotReached))
         .filter_map(|(_, at, l)| {
@@ -536,7 +531,7 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     let e = match measure {
         // A flight knows no mass, so its energy comes from its speed.
         Measure::EnergyJ => {
-            let mass = built.mass_kg?;
+            let mass = built.mass_kg()?;
             let energy = |v: f64| 0.5 * mass * v * v;
             let e = extent(Measure::SpeedMps)?;
             backsight_core::Extent {
@@ -598,14 +593,14 @@ fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, St
                 (format!("{} ({})", l.text, l.source), did)
             }
             Some(g) => {
-                let name = name_of(g.quantity);
-                let value = g.value + r.misfit;
+                let name = g.name;
+                let value = g.value() + r.misfit;
                 (
                     format!("{name} \"{}\" ({})", g.text, g.source),
                     format!(
                         "{name}: {}, not {} ({})",
                         format_quantity(system, g.quantity, value, None),
-                        format_quantity(system, g.quantity, g.value, None),
+                        format_quantity(system, g.quantity, g.value(), None),
                         off(r.normalized())
                     ),
                 )

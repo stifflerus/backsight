@@ -7,8 +7,8 @@
 //! here are never data.
 use crate::input::{At, DragModel, Entry, Key, Observed, Source, Spec, polar_wind};
 use backsight_core::{
-    BallisticCoefficient, Drag, Event, Fact, G1, G7, Measure, Problem, Quantity, Shot, Subject,
-    Weather, WindSegment,
+    BallisticCoefficient, Derived, Drag, Event, Fact, G1, G7, Measure, Problem, Quantity, Shot,
+    Subject, Weather, WindSegment,
 };
 
 pub const QUANTITIES: [Quantity; Quantity::COUNT] = Quantity::ALL;
@@ -43,20 +43,31 @@ pub fn name_of(q: Quantity) -> &'static str {
         Quantity::TemperatureK => "temperature",
         Quantity::StationPressurePa => "station pressure",
         Quantity::Humidity => "humidity",
+        Quantity::MassKg => "mass",
+        Quantity::AltitudeM => "altitude",
         _ => "?",
     }
 }
 
-/// A given quantity: value, uncertainty, and how it was written.
+/// A given value: the fact it states, and how it was written.
 #[derive(Clone, Debug)]
 pub struct Given {
+    pub fact: Fact<f64>,
+    /// The quantity whose unit it is shown in.
     pub quantity: Quantity,
-    pub value: f64,
+    /// What it is called in reports.
+    pub name: &'static str,
+    /// The uncertainty given with it, if any.
     pub sigma: Option<f64>,
     pub text: String,
     pub source: Source,
 }
 
+impl Given {
+    pub fn value(&self) -> f64 {
+        self.fact.value
+    }
+}
 /// What a fact about the trajectory is, for reports.
 #[derive(Clone, Debug)]
 pub struct Label {
@@ -81,7 +92,9 @@ pub struct Built {
     /// then one for each given value, in the same order.
     pub facts: Vec<Fact<f64>>,
     pub labels: Vec<Label>,
-    pub mass_kg: Option<f64>,
+    /// Whether the problem has each quantity: all but a mass or an altitude
+    /// that is not given.
+    has: [bool; Quantity::COUNT],
     pub notes: Vec<String>,
     values: [f64; Quantity::COUNT],
     wind: Vec<WindSegment<f64>>,
@@ -89,58 +102,68 @@ pub struct Built {
     max_time_s: Option<f64>,
 }
 
-fn entry_given(q: Quantity, e: &Entry, value: f64, sigma: Option<f64>) -> Given {
+fn entry_given(
+    subject: Subject<f64>,
+    quantity: Quantity,
+    e: &Entry,
+    value: f64,
+    sigma: Option<f64>,
+) -> Given {
     Given {
-        quantity: q,
-        value,
+        fact: Fact {
+            subject,
+            value,
+            sigma: sigma.unwrap_or(0.0),
+        },
+        quantity,
+        name: name_of(quantity),
         sigma,
         text: e.text.clone(),
         source: e.source.clone(),
     }
 }
 
-/// The given value of a quantity, if any.
-fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
+/// The facts given about a quantity, if any, and where it starts when it is
+/// unknown: a value given another way, such as a wind given by speed and
+/// direction, is worked out from them.
+fn given(spec: &Spec, q: Quantity) -> Result<(Vec<Given>, Option<f64>), String> {
     let g = &spec.given;
     let direct = |key: Key, sign: f64| {
         g.get(&key).map(|e| {
             let v = e.number();
-            entry_given(q, e, sign * v.si, v.sigma)
+            let given = entry_given(Subject::Input(q), q, e, sign * v.si, v.sigma.map(f64::abs));
+            (vec![given], Some(sign * v.si))
         })
     };
-    let polar = |part: fn(f64, f64) -> f64| -> Result<Option<Given>, String> {
-        if !g.contains_key(&Key::WindSpeed) && !g.contains_key(&Key::WindFrom) {
-            return Ok(None);
-        }
-        let (speed, dir) = polar_wind(g)?;
-        let e = &g[&Key::WindSpeed];
-        let mut out = entry_given(q, e, part(speed, dir), None);
-        out.text = format!("{} from {}", e.text, g[&Key::WindFrom].text);
-        Ok(Some(out))
-    };
+    let none = (Vec::new(), None);
     Ok(match q {
-        Quantity::MuzzleVelocityMps => direct(Key::Velocity, 1.0),
-        Quantity::BallisticCoefficientKgM2 => direct(Key::Bc, 1.0),
-        Quantity::ElevationRad => direct(Key::Elevation, 1.0),
-        Quantity::AzimuthRad => direct(Key::Azimuth, 1.0),
-        Quantity::SightHeightM => direct(Key::SightHeight, 1.0),
-        Quantity::LookAngleRad => direct(Key::LookAngle, 1.0),
-        Quantity::TemperatureK => direct(Key::Temperature, 1.0),
-        Quantity::Humidity => direct(Key::Humidity, 1.0),
+        Quantity::MuzzleVelocityMps => direct(Key::Velocity, 1.0).unwrap_or(none),
+        Quantity::BallisticCoefficientKgM2 => direct(Key::Bc, 1.0).unwrap_or(none),
+        Quantity::ElevationRad => direct(Key::Elevation, 1.0).unwrap_or(none),
+        Quantity::AzimuthRad => direct(Key::Azimuth, 1.0).unwrap_or(none),
+        Quantity::SightHeightM => direct(Key::SightHeight, 1.0).unwrap_or(none),
+        Quantity::LookAngleRad => direct(Key::LookAngle, 1.0).unwrap_or(none),
+        Quantity::TemperatureK => direct(Key::Temperature, 1.0).unwrap_or(none),
+        Quantity::Humidity => direct(Key::Humidity, 1.0).unwrap_or(none),
+        Quantity::MassKg => direct(Key::Mass, 1.0).unwrap_or(none),
+        // The altitude matters only through a sea-level pressure.
+        Quantity::AltitudeM if g.contains_key(&Key::SeaLevelPressure) => {
+            direct(Key::Altitude, 1.0).unwrap_or(none)
+        }
         // The solver's crosswind blows towards the right, and its tailwind
         // towards the target: the opposite of "from".
         Quantity::CrosswindMps => match direct(Key::WindFromRight, -1.0) {
-            Some(x) => Some(x),
-            None => polar(|s, d| -s * d.sin())?,
+            Some(x) => x,
+            None => polar_given(g)?.map_or(none, |(start, _, facts)| (facts, Some(start))),
         },
         Quantity::TailwindMps => match direct(Key::WindHead, -1.0) {
-            Some(x) => Some(x),
-            None => polar(|s, d| -s * d.cos())?,
+            Some(x) => x,
+            None => polar_given(g)?.map_or(none, |(_, start, _)| (Vec::new(), Some(start))),
         },
         Quantity::StationPressurePa => match direct(Key::StationPressure, 1.0) {
-            Some(x) => Some(x),
+            Some(x) => x,
             None => match g.get(&Key::SeaLevelPressure) {
-                None => None,
+                None => none,
                 Some(e) => {
                     let alt = g.get(&Key::Altitude).ok_or_else(|| {
                         format!(
@@ -153,15 +176,61 @@ fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
                         Weather::from_sea_level_pressure(v.si, alt.number().si, 288.15, 0.0)
                             .map_err(|err| format!("{}: {err}", alt.source))?
                             .station_pressure_pa;
-                    let ratio = station / v.si;
-                    let mut out = entry_given(q, e, station, v.sigma.map(|s| s * ratio));
-                    out.text = format!("{} at sea level, {} altitude", e.text, alt.text);
-                    Some(out)
+                    let mut fact = entry_given(
+                        Subject::Derived(Derived::SeaLevelPressurePa),
+                        q,
+                        e,
+                        v.si,
+                        v.sigma,
+                    );
+                    fact.name = "sea-level pressure";
+                    (vec![fact], Some(station))
                 }
             },
         },
-        _ => None,
+        _ => none,
     })
+}
+
+/// A wind given by speed and direction: where the crosswind and tailwind
+/// start, and two facts: the speed from that direction, and no wind across
+/// it. Unlike a speed and an angle, both are smooth in the crosswind and
+/// tailwind, even when there is no wind.
+fn polar_given(
+    g: &std::collections::BTreeMap<Key, Entry>,
+) -> Result<Option<(f64, f64, Vec<Given>)>, String> {
+    if !g.contains_key(&Key::WindSpeed) && !g.contains_key(&Key::WindFrom) {
+        return Ok(None);
+    }
+    let (speed, dir) = polar_wind(g)?;
+    let e = &g[&Key::WindSpeed];
+    let text = format!("{} from {}", e.text, g[&Key::WindFrom].text);
+    let sigma = e.number().sigma.map(f64::abs);
+    let part = |angle: f64, value: f64, sigma: Option<f64>, name: &'static str| {
+        let mut out = entry_given(
+            Subject::Derived(Derived::WindFromRad(angle)),
+            Quantity::CrosswindMps,
+            e,
+            value,
+            sigma,
+        );
+        out.name = name;
+        out.text = text.clone();
+        out
+    };
+    Ok(Some((
+        -speed * dir.sin(),
+        -speed * dir.cos(),
+        vec![
+            part(dir, speed, sigma, "wind"),
+            part(
+                dir + std::f64::consts::FRAC_PI_2,
+                0.0,
+                None,
+                "wind across that",
+            ),
+        ],
+    )))
 }
 
 /// The solver's event for a point on the trajectory.
@@ -330,20 +399,21 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
     let mut values = [0.0; Quantity::COUNT];
     let mut given_list = Vec::new();
     let mut inputs = Vec::new();
+    let mut has = [true; Quantity::COUNT];
     for (i, q) in QUANTITIES.into_iter().enumerate() {
-        match given(spec, q)? {
-            Some(g) => {
-                values[i] = g.value;
-                inputs.push(Fact::input(q, g.value, g.sigma.unwrap_or(0.0)));
-                given_list.push(g);
-            }
-            None => values[i] = start(q, drag),
+        let (facts, from) = given(spec, q)?;
+        values[i] = from.unwrap_or_else(|| start(q, drag));
+        inputs.extend(facts.iter().map(|g| g.fact));
+        given_list.extend(facts);
+        // The problem has a mass or an altitude only when one is given.
+        if matches!(q, Quantity::MassKg | Quantity::AltitudeM) {
+            has[i] = from.is_some();
         }
     }
 
     // Elevation starts where it would be for a 100 m zero, so that events
     // such as the highest point exist from the first calculation.
-    if given(spec, Quantity::ElevationRad)?.is_none() {
+    if given(spec, Quantity::ElevationRad)?.1.is_none() {
         let v = |q: Quantity| values[q as usize];
         let time = 100.0 / v(Quantity::MuzzleVelocityMps).max(100.0);
         values[Quantity::ElevationRad as usize] =
@@ -415,7 +485,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
         given: given_list,
         facts: observations.into_iter().chain(inputs).collect(),
         labels,
-        mass_kg: spec.given.get(&Key::Mass).map(|e| e.number().si),
+        has,
         notes,
         values,
         wind: vec![WindSegment {
@@ -465,7 +535,8 @@ impl Built {
         let mut p = Problem::new(shot);
         p.weather = Some(weather);
         p.facts = &self.facts;
-        p.mass_kg = self.mass_kg;
+        p.mass_kg = self.mass_kg();
+        p.altitude_m = self.has_value(Quantity::AltitudeM);
         p
     }
 
@@ -492,10 +563,23 @@ impl Built {
         unknowns[..n].to_vec()
     }
 
-    /// Whether `q` is unknown with nothing known about it, rather than a
-    /// prior.
+    /// Whether `q` is unknown with no fact about it or a function of it.
     pub fn is_open(&self, q: Quantity) -> bool {
-        !self.facts.iter().any(|f| f.subject == Subject::Input(q))
+        !self.facts.iter().any(|f| match f.subject {
+            Subject::Input(i) => i == q,
+            Subject::Derived(d) => d.needs().contains(&q),
+            Subject::Measure(..) => false,
+        })
+    }
+
+    /// The value of `q` if the problem has it.
+    fn has_value(&self, q: Quantity) -> Option<f64> {
+        self.has[q as usize].then(|| self.value(q))
+    }
+
+    /// The projectile's mass, if given.
+    pub fn mass_kg(&self) -> Option<f64> {
+        self.has_value(Quantity::MassKg)
     }
 
     /// The value a quantity has before solving: given, or where it starts.

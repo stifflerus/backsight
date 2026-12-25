@@ -378,6 +378,45 @@ fn one_part_of_a_wind_can_be_replaced() {
 }
 
 #[test]
+fn a_wind_by_speed_and_direction_is_two_facts() {
+    let d = dir("polar-wind", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
+    let base = ["rifle.toml", "load.toml", "@level", "@icao"];
+    let windage = |wind: &[&str]| {
+        let r = run(
+            &d,
+            &[&["solve"][..], &base, wind, &["--ask", "windage at 500yd"]].concat(),
+        );
+        assert!(r.ok, "{}", r.err);
+        r.out
+    };
+    // The same wind, given both ways, gives the same answer.
+    let polar = windage(&["--set", "wind.speed=10 mph", "--set", "wind.from=3 o'clock"]);
+    let parts = windage(&[
+        "--set",
+        "wind.from_right=10 mph",
+        "--set",
+        "wind.head=0 mph",
+    ]);
+    let answer = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("windage at 500"))
+            .map(str::to_owned)
+    };
+    assert_eq!(answer(&polar), answer(&parts));
+    // No wind at all, by speed, solves too, and the speed can be uncertain.
+    let calm = windage(&["--set", "wind.speed=0 mph", "--set", "wind.from=9 o'clock"]);
+    let none = windage(&["@calm"]);
+    assert_eq!(answer(&calm), answer(&none));
+    let rough = windage(&[
+        "--set",
+        "wind.speed=10 mph +- 2",
+        "--set",
+        "wind.from=3 o'clock",
+    ]);
+    assert!(rough.contains("wind"), "{rough}");
+}
+
+#[test]
 fn mistakes_point_at_the_line() {
     let bad = "[load]\ndrag = \"G7\"\nvelocity = 2710\n";
     let d = dir("mistakes", &[("rifle.toml", RIFLE), ("bad.toml", bad)]);

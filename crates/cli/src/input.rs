@@ -158,7 +158,7 @@ impl Key {
 
     /// Whether an uncertainty is meaningful on it.
     fn takes_sigma(self) -> bool {
-        self.solvable() && !matches!(self, Key::WindSpeed | Key::WindFrom)
+        !matches!(self, Key::Zero | Key::Step | Key::MaxTime)
     }
 }
 
@@ -629,13 +629,8 @@ pub fn parse_value(key: Key, text: &str) -> Result<Parsed, String> {
         && v.sigma.is_some()
         && !key.takes_sigma()
     {
-        let hint = if matches!(key, Key::WindSpeed | Key::WindFrom) {
-            " (give an uncertain wind as wind.from_right and wind.head)"
-        } else {
-            ""
-        };
         return Err(format!(
-            "\"{text}\": {} cannot have an uncertainty{hint}",
+            "\"{text}\": {} cannot have an uncertainty",
             key.path()
         ));
     }
@@ -1168,7 +1163,7 @@ mod tests {
                 .unwrap_err()
                 .contains("observes nothing")
         );
-        assert!(contents("[wind]\nspeed = \"5 mph +- 1\"\n").is_err());
+        assert!(contents("[load]\nmass = \"140 gr\"\n[rifle]\nzero = \"100 yd +- 1\"\n").is_err());
     }
 
     #[test]

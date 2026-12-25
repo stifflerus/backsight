@@ -894,7 +894,7 @@ impl<'a, R: Real> Solution<'a, R> {
         let mut storage = Storage::new();
         self.problem.fill(&values, &mut storage)?;
         let shot = self.problem.assemble(&values, &storage)?;
-        let mass = self.problem.mass_kg.map(Dual::<R, N>::from);
+        let mass = self.problem.mass(&values);
         if asked == Measure::EnergyJ && mass.is_none() {
             return Err(Error::InvalidInput("mass_kg"));
         }
@@ -940,7 +940,10 @@ impl<'a, R: Real> Solution<'a, R> {
         if measure != Measure::EnergyJ {
             return flight.extent(measure);
         }
-        let mass = self.problem.mass_kg.ok_or(Error::InvalidInput("mass_kg"))?;
+        let mass = self
+            .problem
+            .mass(&self.values)
+            .ok_or(Error::InvalidInput("mass_kg"))?;
         let e = flight.extent(Measure::SpeedMps)?;
         let energy = |v: R| R::from_f64(0.5) * mass * v * v;
         Ok(Extent {
