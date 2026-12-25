@@ -1148,7 +1148,7 @@ fn each_failure_has_its_own_exit_status() {
     assert_eq!(code(&["@level", "@calm"]).0, Some(0));
 }
 
-// ---- --set, --free and --drop ----
+// ---- --fact, := and --drop ----
 
 #[test]
 fn unknown_keys_list_every_key() {
