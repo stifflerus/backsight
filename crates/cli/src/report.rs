@@ -456,16 +456,18 @@ pub fn no_solution(system: System, built: &Built, e: Error) -> Failure {
 
 /// Why a search for `built` stopped, naming a limit it hit.
 pub fn stopped(system: System, built: &Built, why: Stopped) -> String {
-    let limit = |q| built.problem().closest().and_then(|fit| fit.value(q));
     match why {
-        Stopped::AtBound(q) => match limit(q) {
-            Ok(v) => format!(
-                "{} hit its limit, {}",
-                name_of(q),
-                format_quantity(system, q, v, None)
-            ),
-            Err(_) => format!("{} hit its limit", name_of(q)),
-        },
+        Stopped::AtBound(u) => {
+            let (q, name) = (u.quantity, built.unknown_name(u.shot, u.quantity));
+            let fit = built.problem().closest();
+            match fit.and_then(|fit| fit.value_in(u.shot, q)) {
+                Ok(v) => format!(
+                    "{name} hit its limit, {}",
+                    format_quantity(system, q, v, None)
+                ),
+                Err(_) => format!("{name} hit its limit"),
+            }
+        }
         why => why.to_string(),
     }
 }
@@ -826,7 +828,7 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             } else {
                 format!("{unit}  {spread}")
             };
-            (name_of(e.quantity).to_string(), value, rest, note)
+            (built.unknown_name(e.shot, e.quantity), value, rest, note)
         })
         .collect();
     out.push_str(&aligned(&rows));
@@ -838,10 +840,12 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             }
             let r = s.correlation(i, j);
             if r.abs() >= 0.5 {
+                let name =
+                    |e: &backsight_core::Estimate<f64>| built.unknown_name(e.shot, e.quantity);
                 pairs.push(format!(
                     "{}–{} {r:+.2}",
-                    name_of(estimates[i].quantity),
-                    name_of(estimates[j].quantity)
+                    name(&estimates[i]),
+                    name(&estimates[j])
                 ));
             }
         }

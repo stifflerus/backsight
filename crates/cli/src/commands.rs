@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
 use crate::failure::Failure;
-use crate::input::{self, Changes, Key, Spec};
+use crate::input::{self, Changes, Key, ObservationIn, ShotIn, Source, Spec, split_shot};
 use crate::report::{self, Row, System, Units, aligned, aligned_groups, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
@@ -22,6 +22,7 @@ pub struct Plan {
     pub free: Vec<String>,
     pub drop: Vec<String>,
     pub observe: Vec<String>,
+    pub shots: Vec<String>,
     pub asks: Vec<String>,
 }
 
@@ -63,7 +64,13 @@ pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
             .iter()
             .map(|o| (o.clone(), plan.name.to_string())),
     );
+    let from = |list: &[String], name: &str| -> Vec<(String, String)> {
+        list.iter().map(|o| (o.clone(), name.to_string())).collect()
+    };
+    let mut shots = from(&inputs.shot, "--shot");
+    shots.extend(from(&plan.shots, plan.name));
     Changes {
+        shots,
         set,
         free: union(&inputs.free, &plan.free),
         freed_by_command: plan
@@ -92,23 +99,20 @@ pub fn solved<T>(
     plan: &Plan,
     f: impl FnOnce(Run) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let spec = input::gather(&inputs.files, &changes(inputs, plan))?;
-    let built = build::build(&spec)?;
+    let mut spec = input::gather(&inputs.files, &changes(inputs, plan))?;
     let asks = plan
         .asks
         .iter()
-        .map(|a| Ask::parse(a, inputs.system()))
+        .map(|a| ask_in(&mut spec, a, inputs.system()))
         .collect::<Result<Vec<_>, _>>()?;
+    let built = build::build(&spec)?;
     let problem = built.problem();
     let solution = problem
         .solve()
         .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
     let mut answers = Vec::new();
     for a in asks {
-        let answer = match a.asked {
-            Asked::Key(_) => crate::invert::answer(inputs, plan, &a, &solution)?,
-            Asked::Measure(_) => a.answer(&solution)?,
-        };
+        let answer = a.answer(&solution)?;
         answers.push((a, answer));
     }
     let source = if plan.name.is_empty() {
@@ -130,6 +134,53 @@ pub fn solved<T>(
         solution: &solution,
         answers,
     })
+}
+
+/// Reads a question, about the first shot or one a `NAME:` prefix names.
+/// A question about an input where a condition holds is a shot of its own:
+/// one that changes the input and in which the condition holds exactly. It
+/// is added to `spec`, and the answer is the input's value in that shot.
+fn ask_in(spec: &mut Spec, text: &str, system: System) -> Result<Ask, String> {
+    let (name, rest) = split_shot(text);
+    let shot = spec.shot_index(name, text)?;
+    let mut ask = Ask::parse(rest, system)?;
+    ask.text = text.trim().to_string();
+    ask.shot = shot;
+    ask.shot_name = name.unwrap_or_default().to_string();
+    let (Asked::Key(key), crate::ask::Query::Inverse { condition, at }) = (ask.asked, ask.query)
+    else {
+        return Ok(ask);
+    };
+    if shot != 0 {
+        return Err(format!(
+            "--ask \"{}\": an input where a condition holds is asked of the first shot; \
+             for another, give the shot the condition with --observe and change the input \
+             with --shot",
+            ask.text
+        ));
+    }
+    let name = (1..)
+        .map(|n| format!("ask{n}"))
+        .find(|n| spec.shots.iter().all(|s| &s.name != n))
+        .expect("some name is free");
+    spec.shots.push(ShotIn {
+        name,
+        changes: vec![key],
+        source: Source::Flag("--ask".into()),
+    });
+    ask.shot = spec.shots.len();
+    spec.observations.push(ObservationIn {
+        at,
+        observed: condition.observed,
+        value: units::Value {
+            si: condition.value,
+            sigma: Some(0.0),
+        },
+        text: ask.text.clone(),
+        source: Source::Flag("--ask".into()),
+        shot: ask.shot,
+    });
+    Ok(ask)
 }
 
 /// Quotes a word for a POSIX shell, if it needs it.
@@ -174,6 +225,8 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
     option("--set", &set);
     option("--free", &c.free);
     option("--drop", &c.drop);
+    let shots: Vec<String> = c.shots.into_iter().map(|(s, _)| s).collect();
+    option("--shot", &shots);
     let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
     option("--observe", &observed);
     option("--ask", &plan.asks);
@@ -363,42 +416,41 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, Failure> {
     })
 }
 
+/// Questions asked of a named shot.
+fn in_shot(name: &str, asks: Vec<String>) -> Vec<String> {
+    asks.into_iter().map(|a| format!("{name}: {a}")).collect()
+}
+
 pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, Failure> {
     let inputs = &recipe.inputs;
     let system = inputs.system();
     let (angle, other) = angle_units(system);
-    let (spec, _) = facts(inputs)?;
-    let mut first = Plan {
+    let mut plan = Plan {
         name: "zero",
         asks: crossing_asks(system),
         ..Default::default()
     };
-    let second = match to {
+    // A new zero is a second shot, aimed so that the bullet meets the line
+    // of sight there; everything else is shared with the first.
+    let moved = match to {
         None => None,
         Some(d) => {
             distance_option("--move", d)?;
-            first.asks.push(format!("elevation {angle} at {d}"));
-            first.asks.push(format!("elevation {other} at {d}"));
-            let mut plan = Plan {
-                name: "zero",
-                set: vec![format!("rifle.zero={}", d.trim())],
-                asks: crossing_asks(system),
-                ..Default::default()
-            };
-            if spec.given.contains_key(&Key::Elevation) {
-                plan.free.push("rifle.elevation".into());
-            }
-            Some((units::shown(d), plan))
+            let (d, h) = (d.trim(), system.small_length());
+            plan.asks.push(format!("elevation {angle} at {d}"));
+            plan.asks.push(format!("elevation {other} at {d}"));
+            plan.shots
+                .push("moved changes rifle.elevation rifle.azimuth".into());
+            plan.observe.push(format!("moved: height 0{h}+-0 at {d}"));
+            plan.observe.push(format!("moved: right 0{h}+-0 at {d}"));
+            plan.asks.extend(in_shot("moved", crossing_asks(system)));
+            Some(units::shown(d))
         }
     };
     if recipe.explain {
-        let mut out = explain(inputs, &first);
-        if let Some((_, plan)) = &second {
-            out += &explain(inputs, plan);
-        }
-        return Ok(out);
+        return Ok(explain(inputs, &plan));
     }
-    let mut out = solved(inputs, &first, |run| {
+    solved(inputs, &plan, |run| {
         let mut out = report::table_summary(run.spec, run.built, run.solution);
         match run.spec.given.get(&Key::Zero) {
             Some(z) if !run.spec.drop_zero_height => {
@@ -407,7 +459,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, Failure> {
             _ => out += "As given\n",
         }
         out += &crossing_text(system, &run.answers[..4]);
-        if let Some((d, _)) = &second {
+        if let Some(d) = &moved {
             let (ask, answer) = &run.answers[4];
             let (value, rest) = ask.format(answer);
             let way = if value.starts_with('-') { "down" } else { "up" };
@@ -418,13 +470,10 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, Failure> {
                 "\nMoved to {d}: dial {way} {} {rest}{beside}\n",
                 value.trim_start_matches('-'),
             );
+            out += &crossing_text(system, &run.answers[6..10]);
         }
         Ok(out)
-    })?;
-    if let Some((_, plan)) = &second {
-        out += &solved(inputs, plan, |run| Ok(crossing_text(system, &run.answers)))?;
-    }
-    Ok(out)
+    })
 }
 
 pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, Failure> {
@@ -438,38 +487,36 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, Failure> {
     }
     let (number, unit) = units::number_and_unit(vital)?;
     let half = number / 2.0;
-    let (spec, built) = facts(inputs)?;
+    let (_, built) = facts(inputs)?;
     let d = system.distance();
-    let mut plan = Plan {
-        name: "mpbr",
-        observe: vec![format!(
-            "height {half}{unit}+-{}{unit} at highest",
-            half / 1000.0
-        )],
-        asks: vec![
-            format!("distance {d} at far zero"),
-            format!("distance {d} at near zero"),
-            format!("distance {d} at highest"),
-            format!("distance {d} at falling to -{half}{unit}"),
-        ],
-        ..Default::default()
-    };
+    // The zero for the MPBR is a second shot, aimed so that the highest
+    // point is half the vital zone up; everything else is shared.
+    let mut asks = vec![
+        format!("distance {d} at far zero"),
+        format!("distance {d} at near zero"),
+        format!("distance {d} at highest"),
+        format!("distance {d} at falling to -{half}{unit}"),
+    ];
     let sight = built.value(Quantity::SightHeightM);
     let low_start = sight > size.si / 2.0;
     if low_start {
-        plan.asks
-            .push(format!("distance {d} at rising to -{half}{unit}"));
+        asks.push(format!("distance {d} at rising to -{half}{unit}"));
     }
     // Most ranges are 100 yd or 100 m: where to put the bullet there for
     // the zero that gives the MPBR.
-    plan.asks
-        .push(format!("height {} at 100{d}", system.small_length()));
-    if spec.given.contains_key(&Key::Zero) {
-        plan.drop.push("rifle.zero.height".into());
-    }
-    if spec.given.contains_key(&Key::Elevation) {
-        plan.free.push("rifle.elevation".into());
-    }
+    asks.push(format!("height {} at 100{d}", system.small_length()));
+    let plan = Plan {
+        name: "mpbr",
+        shots: vec!["mpbr changes rifle.elevation".into()],
+        // Met to a thousandth of the zone: exactly enough, and an exact fact
+        // here can lead the search astray when much is free.
+        observe: vec![format!(
+            "mpbr: height {half}{unit}+-{}{unit} at highest",
+            half / 1000.0
+        )],
+        asks: in_shot("mpbr", asks),
+        ..Default::default()
+    };
     if recipe.explain {
         return Ok(explain(inputs, &plan));
     }

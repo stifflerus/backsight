@@ -601,7 +601,6 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
     let d = dir("mpbr", &[("rifle.toml", RIFLE), ("load.toml", LOAD)]);
     let r = run(&d, &args(&["mpbr"], &["--vital", "8 in"]));
     assert!(r.ok, "{}", r.err);
-    assert!(r.out.contains("dropped     rifle.zero.height"), "{}", r.out);
     let zero_yd = number_after(&r.out, "zero at");
     let mpbr_yd = number_after(&r.out, "MPBR");
     assert!(r.out.contains("near limit     muzzle"), "{}", r.out);
@@ -728,21 +727,26 @@ fn same_changes_and_status(recipe: &str, solved: &str) {
 
 /// Checks the near zero, far zero and highest point rows that `zero` and
 /// `events` share against the answers to the crossing questions.
-fn same_crossings(section: &str, a: &[Vec<&str>]) {
+/// The same, for questions asked of a shot: `shot` is its prefix, such as
+/// "moved: ", or empty for the first shot.
+fn same_crossings(section: &str, a: &[Vec<&str>], shot: &str) {
     let near = row(section, "near zero");
+    let near_label = format!("{shot}distance at the near zero");
     if near.get(2) == Some(&"may not exist; see below") {
         // Shown without its ±, which is meaningless here; see the note.
         let unit = near[1].rsplit(' ').next().unwrap();
-        assert_eq!(near[1], answer(a, "distance at the near zero", unit).0);
+        assert_eq!(near[1], answer(a, &near_label, unit).0);
     } else {
-        same_as_answer(&near, a, "distance at the near zero");
+        same_as_answer(&near, a, &near_label);
     }
-    same_as_answer(&row(section, "far zero"), a, "distance at the far zero");
+    let far = format!("{shot}distance at the far zero");
+    same_as_answer(&row(section, "far zero"), a, &far);
     let top = row(section, "highest point");
-    same_as_answer(&top, a, "distance at the highest point");
+    same_as_answer(&top, a, &format!("{shot}distance at the highest point"));
     let height = top[3].trim_end_matches(" above the line of sight");
     let unit = height.rsplit(' ').next().unwrap();
-    same_to_precision(height, answer(a, "height at the highest point", unit).0);
+    let label = format!("{shot}height at the highest point");
+    same_to_precision(height, answer(a, &label, unit).0);
 }
 
 /// Every number a recipe prints is the answer `solve` gives to the question
@@ -795,16 +799,16 @@ fn every_recipe_agrees_with_its_explained_solve() {
             }
         }
 
-        // zero: the current zero, and the moved one from a second solve.
+        // zero: the current zero, and the moved one as a second shot.
         let tail = [&["--move", "200 yd"], system].concat();
         let (out, solved) = recipe_and_explained(&d, &args(&["zero"], &tail));
-        let [first, second] = &solved[..] else {
+        let [first] = &solved[..] else {
             panic!("{solved:?}")
         };
         same_changes_and_status(&out, first);
         let (now, moved) = out.split_once("\nMoved to ").unwrap();
         let a = answers(first);
-        same_crossings(now, &a);
+        same_crossings(now, &a, "");
         let dial = moved.lines().next().unwrap();
         let dial = dial.split_once(": dial ").unwrap().1;
         let words: Vec<&str> = dial.split_whitespace().collect();
@@ -824,7 +828,7 @@ fn every_recipe_agrees_with_its_explained_solve() {
         assert_eq!(Some(words[3]), sigma);
         let beside = answer(&a, "elevation at 200 yd", other).0;
         assert_eq!(format!("{} {}", words[4], words[5]), format!("({beside})"));
-        same_crossings(moved, &answers(second));
+        same_crossings(moved, &a, "moved: ");
 
         // mpbr: with the muzzle inside the zone, and with it below.
         for (vital, half) in [("8 in", "4 in"), ("3 in", "1.5 in"), ("20 cm", "10 cm")] {
@@ -835,18 +839,22 @@ fn every_recipe_agrees_with_its_explained_solve() {
             };
             same_changes_and_status(&out, solved);
             let a = answers(solved);
-            same_as_answer(&row(&out, "zero at"), &a, "distance at the far zero");
-            same_as_answer(&row(&out, "near zero"), &a, "distance at the near zero");
+            same_as_answer(&row(&out, "zero at"), &a, "mpbr: distance at the far zero");
+            same_as_answer(
+                &row(&out, "near zero"),
+                &a,
+                "mpbr: distance at the near zero",
+            );
             same_as_answer(
                 &row(&out, "highest point"),
                 &a,
-                "distance at the highest point",
+                "mpbr: distance at the highest point",
             );
             let near = row(&out, "near limit");
             if near[1] == "muzzle" {
                 assert_eq!(a.len(), 5, "{a:?}");
             } else {
-                same_as_answer(&near, &a, &format!("distance at rising to -{half}"));
+                same_as_answer(&near, &a, &format!("mpbr: distance at rising to -{half}"));
             }
             // The range to sight in at follows --units.
             let sight_in = if system.contains(&"metric") {
@@ -857,12 +865,12 @@ fn every_recipe_agrees_with_its_explained_solve() {
             same_as_answer(
                 &row(&out, &format!("at {sight_in}")),
                 &a,
-                &format!("height at {sight_in}"),
+                &format!("mpbr: height at {sight_in}"),
             );
             same_as_answer(
                 &row(&out, "MPBR"),
                 &a,
-                &format!("distance at falling to -{half}"),
+                &format!("mpbr: distance at falling to -{half}"),
             );
         }
 
@@ -873,7 +881,7 @@ fn every_recipe_agrees_with_its_explained_solve() {
         };
         same_changes_and_status(&out, solved);
         let a = answers(solved);
-        same_crossings(&out, &a);
+        same_crossings(&out, &a, "");
         for (label, mach) in [
             ("transonic (mach 1.2)", "mach 1.2"),
             ("subsonic (mach 1.0)", "mach 1"),

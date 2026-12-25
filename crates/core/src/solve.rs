@@ -343,7 +343,7 @@ impl<'a, R: Real> Problem<'a, R> {
         for (k, u) in setup.unknowns.iter().enumerate() {
             let push = free_step[k] * unit(scale[k]); // in σ, roughly
             if (fit.x[k] <= lo[k] && push < -tolerance) || (fit.x[k] >= hi[k] && push > tolerance) {
-                stopped = Some(Stopped::AtBound(u.quantity));
+                stopped = Some(Stopped::AtBound(*u));
                 break;
             }
         }

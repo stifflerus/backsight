@@ -440,6 +440,67 @@ pub struct ObservationIn {
     /// The whole observation as written: `velocity 2600fps at 100yd`.
     pub text: String,
     pub source: Source,
+    /// Which shot it was made in: 0 for the first.
+    pub shot: usize,
+}
+
+/// A shot after the first, sharing its inputs except those it changes:
+/// `"moved changes rifle.elevation rifle.azimuth"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShotIn {
+    pub name: String,
+    pub changes: Vec<Key>,
+    pub source: Source,
+}
+
+impl ShotIn {
+    /// Reads `"NAME changes KEY [KEY...]"`.
+    pub fn parse(text: &str, source: Source) -> Result<ShotIn, String> {
+        let usage = || {
+            format!(
+                "--shot \"{text}\": write a shot as NAME changes KEY [KEY...], like \
+                 \"moved changes rifle.elevation\""
+            )
+        };
+        let mut words = text.split_whitespace();
+        let name = words.next().ok_or_else(usage)?;
+        if !is_shot_name(name) || words.next() != Some("changes") {
+            return Err(usage());
+        }
+        let mut changes = Vec::new();
+        for path in words {
+            let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
+            if changes.contains(&key) {
+                return Err(format!("--shot \"{text}\": {path} is named twice"));
+            }
+            changes.push(key);
+        }
+        if changes.is_empty() {
+            return Err(usage());
+        }
+        Ok(ShotIn {
+            name: name.to_string(),
+            changes,
+            source,
+        })
+    }
+}
+
+/// Whether a word can name a shot: a letter, then letters, digits, `_`
+/// or `-`.
+fn is_shot_name(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Splits `"NAME: rest"` into the shot's name and the rest. Text without
+/// such a prefix is about the first shot.
+pub fn split_shot(text: &str) -> (Option<&str>, &str) {
+    match text.split_once(':') {
+        Some((name, rest)) if is_shot_name(name.trim()) => (Some(name.trim()), rest.trim()),
+        _ => (None, text),
+    }
 }
 
 /// Everything known, after merging.
@@ -447,6 +508,8 @@ pub struct ObservationIn {
 pub struct Spec {
     pub given: BTreeMap<Key, Entry>,
     pub observations: Vec<ObservationIn>,
+    /// The shots after the first, numbered from 1 in this order.
+    pub shots: Vec<ShotIn>,
     /// Parts of `rifle.zero` removed with `--drop`.
     pub drop_zero_height: bool,
     pub drop_zero_windage: bool,
@@ -461,7 +524,7 @@ type V = Option<Spanned<toml::Value>>;
 struct FileIn {
     rifle: Option<RifleIn>,
     load: Option<LoadIn>,
-    shot: Option<ShotIn>,
+    shot: Option<ShotTable>,
     weather: Option<WeatherIn>,
     wind: Option<WindIn>,
     settings: Option<SettingsIn>,
@@ -488,7 +551,7 @@ struct LoadIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ShotIn {
+struct ShotTable {
     look_angle: V,
 }
 
@@ -742,6 +805,7 @@ fn read_contents(
                     value,
                     text: format!("{} {} at {}", observed.name(), text.trim(), at_text.trim()),
                     source,
+                    shot: 0,
                 });
             }
         }
@@ -802,6 +866,7 @@ pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, St
         value,
         text: text.trim().to_string(),
         source,
+        shot: 0,
     })
 }
 
@@ -910,6 +975,9 @@ pub struct Changes {
     pub drop: Vec<String>,
     /// Observations, each with what gave it: `--observe` or a command.
     pub observe: Vec<(String, String)>,
+    /// Shots after the first, each with what gave it: `--shot` or a
+    /// command.
+    pub shots: Vec<(String, String)>,
 }
 
 /// Reads every source and applies the command line.
@@ -920,6 +988,7 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         freed_by_command,
         drop,
         observe,
+        shots,
     } = changes;
     let mut spec = Spec::default();
     for name in names {
@@ -1078,11 +1147,38 @@ pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
         }
     }
 
+    for (text, from) in shots {
+        let shot = ShotIn::parse(text, Source::Flag(from.clone()))?;
+        if spec.shots.iter().any(|s| s.name == shot.name) {
+            return Err(format!("--shot: there are two shots named {}", shot.name));
+        }
+        spec.shots.push(shot);
+    }
+
     for (text, from) in observe {
-        spec.observations
-            .push(parse_observation(text, Source::Flag(from.clone()))?);
+        let (name, rest) = split_shot(text);
+        let shot = spec.shot_index(name, text)?;
+        let mut o = parse_observation(rest, Source::Flag(from.clone()))?;
+        o.shot = shot;
+        o.text = text.trim().to_string();
+        spec.observations.push(o);
     }
     Ok(spec)
+}
+
+impl Spec {
+    /// The number of the shot a prefix names: 0, the first, if none.
+    pub fn shot_index(&self, name: Option<&str>, text: &str) -> Result<usize, String> {
+        let Some(name) = name else { return Ok(0) };
+        match self.shots.iter().position(|s| s.name == name) {
+            Some(i) => Ok(i + 1),
+            None => Err(format!(
+                "\"{}\": there is no shot named {name}; name one with --shot \
+                 \"{name} changes KEY\"",
+                text.trim()
+            )),
+        }
+    }
 }
 
 fn path_and_value(key: Key, text: &str) -> String {

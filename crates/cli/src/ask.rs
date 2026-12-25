@@ -4,10 +4,10 @@
 //! - `"distance yd at far zero"`: a measure at a point.
 //! - `"distance yd where energy=1000ft-lb"`: a measure at every point where
 //!   a condition holds.
-//! - `"wind.from_right mph where right=2in at 1000yd"`: the values of an input
-//!   that make a condition hold at a point.
+//! - `"wind.from_right mph where right=2in at 1000yd"`: the value of an input
+//!   that makes a condition hold at a point, found in a shot of its own.
 //!
-//! The last two are answered with every solution, which may be none.
+//! The second is answered with every solution, which may be none.
 use crate::build::{event, measure};
 use crate::input::{At, Condition, Key, Kind, OBSERVED, Observed, split_at_word};
 use crate::report::{self, System, describe_at, describe_condition, fixed, places};
@@ -45,6 +45,10 @@ pub struct Ask {
     pub query: Query,
     /// The question as written.
     pub text: String,
+    /// The shot it asks about: 0 for the first.
+    pub shot: usize,
+    /// What that shot is called: empty for the first.
+    pub shot_name: String,
 }
 
 /// One solution of a question with a set of solutions, in SI.
@@ -273,6 +277,8 @@ impl Ask {
             unit,
             query,
             text: text.trim().to_string(),
+            shot: 0,
+            shot_name: String::new(),
         })
     }
 
@@ -296,12 +302,22 @@ impl Ask {
         }
     }
 
-    /// What the question asks, in words: "distance at the far zero".
+    /// What the question asks, in words: "distance at the far zero", or
+    /// "moved: distance at the far zero" in a shot named moved.
     pub fn describe(&self) -> String {
         let name = match self.asked {
             Asked::Measure(o) => o.name(),
             Asked::Key(k) => k.path(),
         };
+        let words = self.describe_query(name);
+        if self.shot_name.is_empty() {
+            words
+        } else {
+            format!("{}: {words}", self.shot_name)
+        }
+    }
+
+    fn describe_query(&self, name: &str) -> String {
         match self.query {
             Query::At(at) => format!("{name} at {}", describe_at(at)),
             Query::Where(c) => format!("{name} where {}", describe_condition(c, " = ")),
@@ -324,21 +340,39 @@ impl Ask {
         }
     }
 
-    /// Answers a question about a measure from a solved problem. Questions
-    /// about keys are answered by [`crate::invert`].
+    /// Answers a question from a solved problem. A question about an input
+    /// is answered in its own shot, which changes that input and holds the
+    /// condition: `shot`, as [`crate::commands::solved`] adds it.
     pub fn answer(&self, s: &Solution<f64>) -> Result<Answer, String> {
-        let Asked::Measure(o) = self.asked else {
-            unreachable!("a key is answered by solving again");
+        let o = match self.asked {
+            Asked::Measure(o) => o,
+            Asked::Key(key) => {
+                let (q, sign) = key_quantity(key).expect("checked when parsed");
+                let e = s
+                    .estimate_in(self.shot, q)
+                    .expect("the question's shot changes its input");
+                let free = if e.is_free() {
+                    let all = s.estimates().iter().filter(|e| e.is_free());
+                    all.map(|e| e.quantity).collect()
+                } else {
+                    Vec::new()
+                };
+                return Ok(Answer::Value {
+                    value: sign * e.value,
+                    sigma: e.sigma,
+                    free,
+                });
+            }
         };
         match self.query {
-            Query::At(at) => match s.predict(event(at), measure(o)) {
+            Query::At(at) => match s.predict_in(self.shot, event(at), measure(o)) {
                 Ok(p) => Ok(Answer::Value {
                     value: p.value,
                     sigma: p.sigma,
                     free: free_of(s, &p),
                 }),
                 Err(Error::NotReached) => {
-                    let shot = s.shot().map_err(|e| self.error(e))?;
+                    let shot = s.shot_in(self.shot).map_err(|e| self.error(e))?;
                     Ok(Answer::Never(shot.max_time_s))
                 }
                 Err(e) => Err(self.error(e)),
@@ -360,7 +394,13 @@ impl Ask {
         };
         let mut all = [blank; MAX_CROSSINGS];
         let found = s
-            .crossings(measure(c.observed), c.value, measure(o), &mut all)
+            .crossings_in(
+                self.shot,
+                measure(c.observed),
+                c.value,
+                measure(o),
+                &mut all,
+            )
             .map_err(|e| self.error(e))?;
         let crossed = &all[..found.count];
         let mut out = Solutions {
@@ -394,7 +434,9 @@ impl Ask {
                 way(c.direction)
             ));
         } else if crossed.is_empty() {
-            let e = s.extent(measure(c.observed)).map_err(|e| self.error(e))?;
+            let e = s
+                .extent_in(self.shot, measure(c.observed))
+                .map_err(|e| self.error(e))?;
             let v = |x: f64| value_text(x, c.unit);
             let (first, last, min, max) = (v(e.first), v(e.last), v(e.min), v(e.max));
             let range = if min == max {
@@ -507,7 +549,7 @@ pub fn noun(o: Observed) -> &'static str {
 }
 
 /// The keys that can be asked for, by name.
-fn askable() -> String {
+pub fn askable() -> String {
     let names: Vec<_> = crate::input::KEYS
         .iter()
         .filter(|&&k| key_quantity(k).is_some())

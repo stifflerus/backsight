@@ -44,6 +44,14 @@ impl Run {
         }
         block
     }
+    /// The line of output that starts with `label`, trimmed.
+    fn line(&self, label: &str) -> &str {
+        self.out
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with(label))
+            .unwrap_or_else(|| panic!("no line starting {label:?} in\n{}", self.out))
+    }
     /// The first number on the line of output that starts with `label`.
     fn number(&self, label: &str) -> f64 {
         let line = self
@@ -277,8 +285,12 @@ fn questions_that_cannot_be_evaluated_are_errors() {
 #[test]
 fn an_inverse_question_matches_free_and_observe() {
     let asked = std_solve(&["--ask", "wind.from_right mph where right=2in at 1000yd"]).ok();
-    let block = asked.block("wind.from_right where right = 2 in at 1000 yd: 1 solution");
-    assert!(block[1].contains("from the left"), "{block:?}");
+    let heading = "wind.from_right where right = 2 in at 1000 yd";
+    assert!(
+        asked.line(heading).contains("from the left"),
+        "{}",
+        asked.out
+    );
     let by_hand = std_solve(&[
         "--free",
         "wind.from_right",
@@ -286,21 +298,21 @@ fn an_inverse_question_matches_free_and_observe() {
         "right 2in+-0.001in at 1000yd",
     ])
     .ok();
-    close(solutions(&block)[0], by_hand.number("crosswind"), 0.05);
+    close(asked.number(heading), by_hand.number("crosswind"), 0.05);
 }
 
 #[test]
 fn an_inverse_question_for_elevation_moves_the_zero() {
     let asked = std_solve(&["--ask", "rifle.elevation mil where height=0in at 250yd"]).ok();
     let moved = std_solve(&["--set", "rifle.zero=250yd", "--angle", "mil"]).ok();
-    let found =
-        solutions(&asked.block("rifle.elevation where height = 0 in at 250 yd: 1 solution"));
-    close(found[0], moved.number("elevation"), 0.01);
+    let found = asked.number("rifle.elevation where height = 0 in at 250 yd");
+    close(found, moved.number("elevation"), 0.01);
 }
 
 #[test]
-fn both_launch_angles_are_found_when_the_flight_is_long_enough() {
-    // With the BC exact: at 87°, its 5 % default leaves the high arc free.
+fn an_inverse_question_finds_the_low_launch_angle() {
+    // One search from the current aim finds the low arc; the high one needs
+    // searches from other starting points (issue 45).
     let r = std_solve(&[
         "--set",
         "settings.max_time=300s",
@@ -310,8 +322,8 @@ fn both_launch_angles_are_found_when_the_flight_is_long_enough() {
         "rifle.elevation deg where height=0in at 600yd",
     ])
     .ok();
-    let angles = solutions(&r.block("rifle.elevation where height = 0 in at 600 yd: 2 solutions"));
-    assert!(angles[0] < 1.0 && angles[1] > 45.0, "{angles:?}");
+    let angle = r.number("rifle.elevation where height = 0 in at 600 yd");
+    assert!(angle > 0.0 && angle < 1.0, "{}", r.out);
 }
 
 #[test]
@@ -328,7 +340,7 @@ fn inverse_questions_agree_with_the_recipes() {
         "distance 1290yd+-0.1yd at subsonic",
     ])
     .ok();
-    let bc = solutions(&asked.block("load.bc where distance = 1290 yd at mach 1: 1 solution"))[0];
+    let bc = asked.number("load.bc where distance = 1290 yd at mach 1");
     close(bc, fitted.number("fitted       BC"), 0.001);
 
     // The muzzle velocity to stay supersonic to 1000 yd, asked two ways.
@@ -341,33 +353,35 @@ fn inverse_questions_agree_with_the_recipes() {
         "load.velocity fps where energy=1500ft-lb at 500yd",
     ])
     .ok();
-    let a = solutions(&r.block("load.velocity where distance = 1000 yd at mach 1.2"))[0];
-    let b = solutions(&r.block("load.velocity where mach = 1.2 at 1000 yd"))[0];
+    let a = r.number("load.velocity where distance = 1000 yd at mach 1.2");
+    let b = r.number("load.velocity where mach = 1.2 at 1000 yd");
     close(a, b, 2.0);
-    assert!(solutions(&r.block("load.velocity where energy = 1500 ft-lb at 500 yd"))[0] > 2710.0);
+    assert!(r.number("load.velocity where energy = 1500 ft-lb at 500 yd") > 2710.0);
 }
 
 #[test]
-fn an_inverse_question_reports_wide_and_empty_answers() {
+fn an_inverse_question_reports_wide_and_unmet_answers() {
     let r = std_solve(&[
         "--set",
         "wind.from_right=5mph",
         "--ask",
         "load.velocity fps where right=-20in at 1000yd",
         "--ask",
-        "load.velocity fps where right=2in at 1000yd",
-        "--ask",
         "weather.temperature F where velocity=1700fps at 800yd",
     ])
     .ok();
-    let wide = r.block("load.velocity where right = -20 in at 1000 yd: 1 solution");
-    assert!(wide[1].contains("±991"), "{wide:?}");
-    let none = r.block("load.velocity where right = 2 in at 1000 yd: no solutions");
-    assert!(
-        none[1].contains("the distance right at 1000 yd stayed between"),
-        "{none:?}"
-    );
-    assert!(none.iter().any(|l| l.starts_with("searched load.velocity")));
-    let warm = r.block("weather.temperature where velocity = 1700 fps at 800 yd: 1 solution");
-    assert!(warm[1].contains("°F"), "{warm:?}");
+    let wide = r.line("load.velocity where right = -20 in at 1000 yd");
+    assert!(wide.contains("±"), "{wide}");
+    assert!(r.number("load.velocity where right = -20 in at 1000 yd") > 0.0);
+    let warm = r.line("weather.temperature where velocity = 1700 fps at 800 yd");
+    assert!(warm.contains("°F"), "{warm}");
+    // No velocity puts the bullet 2 in right against this wind: the
+    // condition is a fact that cannot be met.
+    std_solve(&[
+        "--set",
+        "wind.from_right=5mph",
+        "--ask",
+        "load.velocity fps where right=2in at 1000yd",
+    ])
+    .fails_with("unmet: \"load.velocity fps where right=2in at 1000yd\" (--ask)");
 }

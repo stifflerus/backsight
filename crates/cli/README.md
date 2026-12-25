@@ -37,7 +37,8 @@ Options for every command but `presets`:
 | `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
 | `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind, and `--free weather` the temperature, pressure and humidity. |
 | `--drop KEY` | Remove a fact or constraint, e.g. `--drop rifle.zero`, or just one part of it: `rifle.zero.height`, `rifle.zero.windage`. |
-| `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. |
+| `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. Prefix it with a shot's name to make it in that shot: `--observe "moved: height 0in at 200yd"`. |
+| `--shot "NAME changes KEY..."` | Add a shot that shares everything with the first except the inputs it changes. See [Shots](#shots). |
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
@@ -73,15 +74,15 @@ Observations and questions use the same words.
 ```
 MEASURE [UNIT] at WHERE                  the measure at one point
 MEASURE [UNIT] where CONDITION           the measure at every point where the condition holds
-KEY [UNIT] where CONDITION at WHERE      every value of an input that makes the condition hold there
+KEY [UNIT] where CONDITION at WHERE      the value of an input that makes the condition hold there
 CONDITION:  MEASURE=VALUE [rising|falling]   (spaces around = are optional)
 ```
 
 - `--ask "distance yd at far zero"` asks about one point. If the bullet never gets there, the answer is `none`.
 - `--ask "distance yd where energy=1000ft-lb"` finds every place, from the muzzle to `settings.max_time`, where the energy passes 1000 ft-lb, and says which way it was going. `rising` or `falling` keeps only those. Where a measure only touches the value, as at the highest point, two crossings merge and their uncertainties grow large.
-- `--ask "wind.from_right mph where right=2in at 1000yd"` solves for an input: the key is made unknown, the condition is added as an exact constraint, and the problem is solved again, so the uncertainty comes from everything else. The key's whole range is searched, so every solution is found: `rifle.elevation deg where height=0in at 600yd` has a low and a high angle (the high one needs a long `settings.max_time`). Asking for `rifle.elevation` or `rifle.azimuth` drops that part of the zero, as moving the zero does. The keys are `load.velocity`, `load.bc`, `rifle.elevation`, `rifle.azimuth`, `rifle.sight_height`, `shot.look_angle`, `weather.temperature`, `weather.station_pressure`, `weather.humidity`, `wind.from_right` and `wind.head`.
+- `--ask "wind.from_right mph where right=2in at 1000yd"` solves for an input. The question is a shot of its own, named `ask1` (then `ask2`, and so on), that changes the key and holds the condition exactly. Everything else is shared with the first shot and solved with it, so the uncertainty comes from everything else, and nothing given is dropped. If no value of the key meets the condition, the run fails with the condition as an unmet fact. The search starts from the key's current value and finds one solution: of the low and high angles for `rifle.elevation deg where height=0in at 600yd`, the low one. The keys are `load.velocity`, `load.bc`, `rifle.elevation`, `rifle.azimuth`, `rifle.sight_height`, `shot.look_angle`, `weather.temperature`, `weather.station_pressure`, `weather.humidity`, `wind.from_right` and `wind.head`.
 
-The last two kinds are answered with every solution: none, one or several, and the answer says how many. When there are none, it says what the measure did instead:
+`MEASURE where CONDITION` is answered with every solution: none, one or several, and the answer says how many. When there are none, it says what the measure did instead:
 
 ```bash
 backsight solve tikka.toml eldm-140.toml @std --ask "distance yd where energy=1000ft-lb" --ask "distance yd where energy=5000ft-lb"
@@ -96,6 +97,18 @@ backsight solve tikka.toml eldm-140.toml @std --ask "distance yd where energy=10
 ```
 
 A question that cannot be worked out at all is an error, not "no solutions": an energy without `load.mass`, a name that is not a measure or a key, or a value without its unit.
+
+### Shots
+
+A shot is everything that happens with one set of inputs. There is one unless you add more. `--shot "moved changes rifle.elevation rifle.azimuth"` adds a shot named `moved` that shares every input with the first except the two it names, which become unknowns of its own. Prefix an observation or a question with `moved:` to make it about that shot. Every shot is solved at once, so facts in either shot inform what they share.
+
+`zero --move`, `mpbr` and inverse questions are all second shots. This is `zero --move 200yd`:
+
+```bash
+backsight solve tikka.toml eldm-140.toml @std --shot "moved changes rifle.elevation rifle.azimuth" --observe "moved: height 0in+-0 at 200yd" --observe "moved: right 0in+-0 at 200yd" --ask "moved: distance yd at far zero"
+```
+
+Up to 3 shots can be added, and between them they can change up to 9 inputs. A question about an input counts as a shot.
 
 ## Examples
 
@@ -146,9 +159,9 @@ Zeroed at 100 yd (tikka.toml:4)
   Where it crosses is not well defined. A farther zero gives clear crossings.
 
 Moved to 200 yd: dial up 1.6 moa  ±0.3   (0.47 mil)
-  near zero       37 yd  ±3
-  far zero       200 yd  ±16
-  highest point  120 yd  ±7    1.8 in above the line of sight
+  near zero       37 yd  ±1
+  far zero       200 yd  ±0.0
+  highest point  120 yd  ±0.4   1.8 in above the line of sight
 ```
 
 Maximum point-blank range for an 8 in vital zone:
@@ -158,20 +171,20 @@ backsight mpbr tikka.toml eldm-140.toml @std --vital 8in
 ```
 
 ```
-  zero at           266 yd  ±1      set your zero here
-  near zero          27 yd  ±0.1
+  zero at           266 yd  ±2      set your zero here
+  near zero          27 yd  ±1
   highest point     149 yd  ±1      4 in above the line of sight
   near limit     muzzle             the sight height, 1.9 in, is within 4 in
-  at 100 yd         3.3 in  ±0.01   sight in here on a 100 yd range
+  at 100 yd         3.3 in  ±0.02   sight in here on a 100 yd range
   MPBR              313 yd  ±2      falls through -4 in
 ```
 
 Most ranges are 100 yd, so `at 100 yd` says how high above the point of aim to put the group there to get the zero that gives the MPBR (100 m in metric).
 
-The same with `solve`, as `--explain` prints it. The 100 yd zero's height is dropped, and "4 in up at the highest point" takes its place:
+The same with `solve`, as `--explain` prints it. The MPBR zero is a second shot with its own elevation, aimed so that the bullet is 4 in up at the highest point. The first shot keeps the 100 yd zero and everything else it knows:
 
 ```bash
-backsight solve tikka.toml eldm-140.toml @std --drop rifle.zero.height --observe "height 4in+-0.004in at highest" --ask "distance yd at far zero" --ask "distance yd at near zero" --ask "distance yd at highest" --ask "distance yd at falling to -4in" --ask "height in at 100yd"
+backsight solve tikka.toml eldm-140.toml @std --shot "mpbr changes rifle.elevation" --observe "mpbr: height 4in+-0.004in at highest" --ask "mpbr: distance yd at far zero" --ask "mpbr: distance yd at near zero" --ask "mpbr: distance yd at highest" --ask "mpbr: distance yd at falling to -4in" --ask "mpbr: height in at 100yd"
 ```
 
 Fit the BC to a day's drops, keeping the published value in the load file:

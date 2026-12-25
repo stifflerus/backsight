@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::Quantity;
+use crate::problem::Unknown;
 
 /// Why a calculation could not be completed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,8 @@ pub enum Stopped {
     /// It settled where no small change fits any better, but a constraint is
     /// still missed.
     NoImprovement,
-    /// The fit wants a value of this quantity outside the range allowed.
-    AtBound(Quantity),
+    /// The fit wants a value of this input outside the range allowed.
+    AtBound(Unknown),
     /// It was still changing after this many trajectories, the most allowed.
     StillChanging(u32),
 }
@@ -44,7 +44,10 @@ impl core::fmt::Display for Stopped {
         match self {
             Stopped::NotReached => f.write_str("the first trajectory never got there"),
             Stopped::NoImprovement => f.write_str("no small change fits any better"),
-            Stopped::AtBound(q) => write!(f, "{} hit its limit", q.name()),
+            Stopped::AtBound(u) if u.shot > 0 => {
+                write!(f, "{} in shot {} hit its limit", u.quantity.name(), u.shot)
+            }
+            Stopped::AtBound(u) => write!(f, "{} hit its limit", u.quantity.name()),
             Stopped::StillChanging(n) => write!(f, "still changing after {n} trajectories"),
         }
     }
