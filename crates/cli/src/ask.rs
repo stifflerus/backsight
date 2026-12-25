@@ -92,7 +92,15 @@ impl Answer {
         match self {
             Answer::Value { free, .. } => free.clone(),
             Answer::Never(_) => Vec::new(),
-            Answer::Set(s) => s.found.iter().flat_map(|f| f.free.clone()).collect(),
+            Answer::Set(s) => {
+                let mut all: Vec<Quantity> = Vec::new();
+                for q in s.found.iter().flat_map(|f| &f.free) {
+                    if !all.contains(q) {
+                        all.push(*q);
+                    }
+                }
+                all
+            }
         }
     }
 }
