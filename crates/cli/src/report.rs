@@ -161,7 +161,7 @@ pub fn format_quantity(system: System, q: Quantity, value: f64, sigma: Option<f6
     if let Some(s) = sigma {
         let s = to_unit_difference(s, unit);
         if s.is_finite() {
-            let _ = write!(out, "  ±{}", sigma_text(s, places + 1));
+            let _ = write!(out, "  ±{}", fixed(s, places + 1));
         } else {
             out.push_str("  free");
         }
@@ -1119,7 +1119,7 @@ pub fn table(
             cells.push(if v.is_nan() {
                 ("-".into(), String::new())
             } else if c.shows_sigma() {
-                (fixed(*v, places), format!("±{}", sigma_text(*sg, places)))
+                (fixed(*v, places), format!("±{}", fixed(*sg, places)))
             } else {
                 (fixed(*v, places), String::new())
             });
@@ -1162,16 +1162,6 @@ pub fn table(
         let _ = writeln!(out, "{}", line.join("   ").trim_end());
     }
     Ok((out, note))
-}
-
-/// An uncertainty to `places` decimals, or as many more as it takes (up to
-/// six more) to show it is not zero: "0.02", not "0.00".
-pub fn sigma_text(spread: f64, places: usize) -> String {
-    let mut q = places;
-    while spread > 0.0 && q < places + 6 && fixed(spread, q).trim_matches(['0', '.']).is_empty() {
-        q += 1;
-    }
-    fixed(spread, q)
 }
 
 /// A number to fixed places, never shown as "-0.00".
@@ -1225,23 +1215,17 @@ mod tests {
     }
 
     #[test]
-    fn small_uncertainties_are_never_shown_as_zero() {
-        assert_eq!(sigma_text(0.1, 2), "0.10");
-        assert_eq!(sigma_text(15.0, 0), "15");
-        // Too small for the places given: as many more as show a digit.
-        assert_eq!(sigma_text(0.01, 0), "0.01");
-        assert_eq!(sigma_text(0.0042, 2), "0.004");
-        assert_eq!(sigma_text(0.004, 1), "0.004");
-        // At most six more, and zero stays zero.
-        assert_eq!(sigma_text(1e-12, 1), "0.0000000");
-        assert_eq!(sigma_text(0.0, 2), "0.00");
-        // The same in a fitted value's line.
-        let shown = format_quantity(
-            System::new(Units::Imperial, None),
-            Quantity::MuzzleVelocityMps,
-            800.0,
-            Some(3e-5),
-        );
-        assert!(shown.ends_with("±0.0001"), "{shown}");
+    fn uncertainties_round_at_a_fixed_precision() {
+        let shown = |sigma: f64| {
+            format_quantity(
+                System::new(Units::Imperial, None),
+                Quantity::MuzzleVelocityMps,
+                800.0,
+                Some(sigma),
+            )
+        };
+        assert!(shown(0.3048).ends_with("±1.0"), "{}", shown(0.3048));
+        // Known so well that it rounds to nothing: no extra digits.
+        assert!(shown(3e-5).ends_with("±0.0"), "{}", shown(3e-5));
     }
 }
