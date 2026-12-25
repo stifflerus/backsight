@@ -244,19 +244,25 @@ fn a_table_past_reach_keeps_the_rows_reached() {
         "8000 yd and beyond",
     );
     assert!(!r.out.lines().any(|l| l.starts_with("8000")), "{}", r.out);
-    // CSV lists every row, those not reached with empty cells.
+    // CSV has the same rows and stops after the same one, with the note kept
+    // out of it.
     let r = std_run("table-reach", "table", &[&range[..], &["--csv"]].concat()).ok();
-    let last = r.out.lines().last().unwrap();
-    assert!(
-        last.starts_with("8000.000,") && last.trim_end_matches(',') == "8000.000",
-        "{last}"
+    let distances: Vec<&str> = r
+        .out
+        .lines()
+        .map(|l| l.split(',').next().unwrap())
+        .collect();
+    assert_eq!(
+        distances,
+        ["distance_yd", "0.000", "2000.000", "4000.000", "6000.000"]
     );
+    let last = r.out.lines().last().unwrap();
+    assert!(last.contains("536"), "{last}");
     assert!(
-        r.out
-            .lines()
-            .any(|l| l.starts_with("6000.000,") && l.contains("536")),
+        r.err
+            .contains("Not reached within settings.max_time (30 s): 8000 yd and beyond"),
         "{}",
-        r.out
+        r.err
     );
 }
 

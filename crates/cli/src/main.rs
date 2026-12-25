@@ -209,12 +209,19 @@ fn table(args: TableArgs) -> Result<String, String> {
         if run.built.mass_kg.is_none() && columns.iter().any(Column::needs_mass) {
             return Err("the energy column needs load.mass".into());
         }
-        let table = report::table(system, run.solution, &columns, range, args.csv)?;
+        let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;
         if args.csv {
-            Ok(table)
-        } else {
-            Ok(report::table_summary(run.spec, run.built, run.solution) + &table)
+            // Beside the CSV, not in it, so that the CSV stays readable.
+            if let Some(note) = note {
+                eprintln!("note: {note}");
+            }
+            return Ok(table);
         }
+        let mut out = report::table_summary(run.spec, run.built, run.solution) + &table;
+        if let Some(note) = note {
+            out += &format!("\n  {note}\n");
+        }
+        Ok(out)
     })
 }
 

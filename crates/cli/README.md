@@ -58,7 +58,9 @@ Options for `table`:
 | `--range 100yd..1000yd` | Distances. A unit given once covers both ends: `100..1000yd`. |
 | `--step 50yd` | Distance between rows. Without it: 100 yd (or m), or a tenth of `--range`. |
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
-| `--csv` | CSV, with an uncertainty column after each value. |
+| `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
+
+A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV.
 
 ### Measures and places
 
