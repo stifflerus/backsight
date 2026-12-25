@@ -20,7 +20,7 @@ The examples below are run from [`samples/`](samples), using its files.
 
 ```
 backsight dope FILES... --at 650yd      what to dial at a distance, with velocity, energy, time
-backsight table FILES...                a range table, as text or CSV
+backsight table FILES...                a range table
 backsight zero FILES... [--move 200yd]  where the bullet crosses the line of sight; moving the zero
 backsight mpbr FILES... --vital 8in     maximum point-blank range, and the zero that gives it
 backsight events FILES...               crossings, highest point, transonic, subsonic
@@ -34,13 +34,13 @@ Options for every command but `presets`:
 
 | Option | Meaning |
 |---|---|
-| `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are listed in the output. |
+| `--set KEY=VALUE` | Give a fact, or replace what the files say. Replacements are noted on standard error. |
 | `--free KEY` | Make a given fact unknown, e.g. `--free load.bc`. `--free wind` frees both parts of the wind, and `--free weather` the temperature, pressure and humidity. |
 | `--drop KEY` | Remove a given value, e.g. `--drop rifle.elevation`. |
 | `--observe "MEASURE VALUE at WHERE"` | Add an observation, as in an `[[observe]]` block: `--observe "elevation 3.9mil at 600yd"`. Prefix it with a shot's name to make it in that shot: `--observe "moved: height 0in at 200yd"`. |
 | `--shot "NAME changes KEY..."` | Add a shot that shares everything with the first except the inputs it changes. See [Shots](#shots). |
 | `--units imperial\|metric` | Units for results (default imperial). |
-| `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
+| `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
 
 Exit status: 0 for a result, 2 for input that can't be read (including a mistake in the command line), and 1 for the other two failures: facts that can't be met, or an answer that depends on something left free. See [When the solver refuses](#when-the-solver-refuses).
@@ -58,9 +58,38 @@ Options for `table`:
 | `--range 100yd..1000yd` | Distances. A unit given once covers both ends: `100..1000yd`. |
 | `--step 50yd` | Distance between rows. Without it: 100 yd (or m), or a tenth of `--range`. |
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
-| `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
 
-A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV.
+A table is a fact line per column per distance. It stops after the last distance the bullet reaches within `settings.max_time`, and a note on standard error says which distances are left out.
+
+### Output
+
+Every command but `check` and `presets` prints facts, one per line, in the form it reads them:
+
+```
+SUBJECT = VALUE +- SIGMA # COMMENT
+```
+
+- The subject is a key (`load.bc`) or a measure at a place (`elevation at 650yd`, `distance at far zero`). A fact about a shot other than the first starts with its name: `moved: distance at far zero`.
+- The value has its unit and no space before it. The σ is in the same unit; it is left out when the value is exact.
+- `none` is the value of a place the bullet does not get to, and `free` of an unknown the facts leave free. The comment says why, or what would fix it.
+- A line starting with `#` is a comment. The first says how many facts and unknowns there were and how well they fit (χ²), and `# correlation A B +0.97` lines follow strongly correlated unknowns.
+- Notes go to standard error, each starting `note: `, so standard output holds only the results. On a terminal the columns are lined up; in a pipe each line is written as it is, so `grep`, `cut -d=` and `awk` work on it.
+
+```bash
+backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 650yd
+```
+
+```
+# 6 facts, 6 unknowns, χ² 0.00
+elevation at 650yd = 15.2moa +- 0.5
+windage at 650yd = 0.0moa +- 0.3
+height at 650yd = -103.5in +- 3.3
+velocity at 650yd = 1845fps +- 41
+energy at 650yd = 1058ft-lb +- 47
+time at 650yd = 0.873s +- 0.011
+```
+
+`solve` prints every unknown it found, then the answers to its questions. A value that is asked for is printed once, as asked.
 
 ### Measures and places
 
@@ -82,21 +111,20 @@ CONDITION:  MEASURE=VALUE [rising|falling]   (spaces around = are optional)
 - `--ask "distance yd where energy=1000ft-lb"` finds every place, from the muzzle to `settings.max_time`, where the energy passes 1000 ft-lb, and says which way it was going. `rising` or `falling` keeps only those. Where a measure only touches the value, as at the highest point, two crossings merge and their uncertainties grow large.
 - `--ask "wind.from_right mph where right=2in at 1000yd"` solves for an input. The question is a shot of its own, named `ask1` (then `ask2`, and so on), that changes the key and holds the condition exactly. Everything else is shared with the first shot and solved with it, so the uncertainty comes from everything else, and nothing given is dropped. If no value of the key meets the condition, the run fails with the condition as an unmet fact. The search starts from the key's current value and finds one solution: of the low and high angles for `rifle.elevation deg where height=0in at 600yd`, the low one. The keys are `load.velocity`, `load.bc`, `rifle.elevation`, `rifle.azimuth`, `rifle.sight_height`, `shot.look_angle`, `weather.temperature`, `weather.station_pressure`, `weather.humidity`, `wind.from_right` and `wind.head`.
 
-`MEASURE where CONDITION` is answered with every solution: none, one or several, and the answer says how many. When there are none, it says what the measure did instead:
+`MEASURE where CONDITION` is answered with a line per solution, and each says which way the measure was going. When there are none, the answer is `none`, and the comment says what the measure did instead:
 
 ```bash
 backsight solve tikka.toml eldm-140.toml zero-100yd.toml @std --ask "distance yd where energy=1000ft-lb" --ask "distance yd where energy=5000ft-lb"
 ```
 
 ```
-  answers
-    distance where energy = 1000 ft-lb: 1 solution
-      falling  694 yd  ±10
-    distance where energy = 5000 ft-lb: no solutions
-      the energy ran from 2283 ft-lb to 89 ft-lb in 30 s of flight (settings.max_time)
+distance at energy=1000ft-lb falling = 694yd +- 36
+distance at energy=5000ft-lb = none # the energy ran from 2283 ft-lb to 89 ft-lb in 30 s of flight (settings.max_time)
 ```
 
-A question that cannot be worked out at all is an error, not "no solutions": an energy without `load.mass`, a name that is not a measure or a key, or a value without its unit.
+An inverse question is answered by its shot, with the question as the comment: `ask1: wind.from_right = -0.3mph +- 0.5 # wind.from_right mph where right=2in at 1000yd`.
+
+A question that cannot be worked out at all is an error, not `none`: an energy without `load.mass`, a name that is not a measure or a key, or a value without its unit.
 
 ### Shots
 
@@ -136,7 +164,7 @@ Angles are in moa with imperial units and mil with metric; for a mil scope with 
 backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 650yd --angle mil
 ```
 
-Repeat `--at` for a block per distance, in the order given:
+Repeat `--at` for lines at each distance, in the order given:
 
 ```bash
 backsight dope tikka.toml eldm-140.toml zero-100yd.toml @std --at 300yd --at 600yd
@@ -149,19 +177,19 @@ backsight zero tikka.toml eldm-140.toml zero-100yd.toml @std --move 200yd
 ```
 
 ```
-  near zero       75 yd        may not exist; see below
-  far zero       100 yd  ±56
-  highest point   88 yd  ±7    0.04 in above the line of sight
-
-  The highest point is only 0.04 in (±0.32) above the line of sight.
-  So the bullet may only touch the line, or not reach it at all.
-  Where it crosses is not well defined. A farther zero gives clear crossings.
-
-Moved to 200 yd: dial up 1.6 moa  ±0.3   (0.47 mil)
-  near zero       37 yd  ±1
-  far zero       200 yd  ±0.0
-  highest point  120 yd  ±0.4   1.8 in above the line of sight
+# 8 facts, 8 unknowns, χ² 0.00
+height at highest = 0.0in +- 0.3
+distance at highest = 88yd +- 7
+distance at near zero = 75yd +- 42
+distance at far zero = 100yd +- 56
+elevation at 200yd = 1.6moa +- 0.3 # dial this to move the zero to 200yd
+moved: height at highest = 1.8in +- 0.04
+moved: distance at highest = 120yd +- 0.4
+moved: distance at near zero = 37yd +- 1
+moved: distance at far zero = 200yd +- 0.0
 ```
+
+The 100 yd zero barely rises above the line of sight, so standard error adds: `note: the highest point is only 0.04in +- 0.32 above the line of sight, so the bullet may only touch it, and the near zero may not exist; a farther zero gives clear crossings`.
 
 Maximum point-blank range for an 8 in vital zone:
 
@@ -170,15 +198,16 @@ backsight mpbr tikka.toml eldm-140.toml zero-100yd.toml @std --vital 8in
 ```
 
 ```
-  zero at           266 yd  ±2      set your zero here
-  near zero          27 yd  ±1
-  highest point     149 yd  ±1      4 in above the line of sight
-  near limit     muzzle             the sight height, 1.9 in, is within 4 in
-  at 100 yd         3.3 in  ±0.02   sight in here on a 100 yd range
-  MPBR              313 yd  ±2      falls through -4 in
+# mpbr: within 4in of the line of sight out to the MPBR
+# 7 facts, 7 unknowns, χ² 0.00
+mpbr: distance at far zero = 266yd +- 2 # set your zero here
+mpbr: distance at near zero = 27yd +- 1
+mpbr: distance at highest = 149yd +- 1 # 4in above the line of sight
+mpbr: distance at falling to -4in = 313yd +- 2 # the MPBR
+mpbr: height at 100yd = 3.3in +- 0.02 # sight in here on a 100yd range
 ```
 
-Most ranges are 100 yd, so `at 100 yd` says how high above the point of aim to put the group there to get the zero that gives the MPBR (100 m in metric).
+Here the near limit is the muzzle, since the sight height is within 4 in, and a note says so; otherwise a last line gives where the bullet rises into the zone. Most ranges are 100 yd, so `height at 100yd` says how high above the point of aim to put the group there to get the zero that gives the MPBR (100 m in metric).
 
 The same with `solve`, as `--explain` prints it. The MPBR zero is a second shot with its own elevation, aimed so that the bullet is 4 in up at the highest point. The first shot keeps the 100 yd zero and everything else it knows:
 
@@ -310,7 +339,7 @@ free: "height at 300yd" (--ask): depends on head/tailwind
 hint: head/tailwind: give a wind, use @calm, or observe windage
 ```
 
-Free unknowns that no answer depends on are not a failure. `solve` and `fit` list them as `free` beside what would fix them. For example, the mass is free when it isn't given, which matters only to energies. A command's own questions count as answers, and so does every column of a table.
+Free unknowns that no answer depends on are not a failure. `solve` and `fit` print them as `KEY = free # what would fix it`. For example, the mass is free when it isn't given, which matters only to energies. A command's own questions count as answers, and so does every column of a table.
 
 **unmet** (exit status 1): the solver ends anywhere that does not meet the facts. Every command stops with the same failure, since the numbers would contradict what was given:
 

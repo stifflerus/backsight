@@ -10,7 +10,7 @@
 //! The second is answered with every solution, which may be none.
 use crate::build::{event, measure};
 use crate::input::{At, Condition, Key, Kind, OBSERVED, Observed, split_at_word};
-use crate::report::{self, System, describe_at, describe_condition, fixed, places};
+use crate::report::{self, System, fixed, places};
 use crate::units::{self, to_unit, to_unit_difference};
 use backsight_core::{Crossing, Direction, Error, Prediction, Quantity, Solution};
 
@@ -138,15 +138,6 @@ pub fn key_quantity(key: Key) -> Option<(Quantity, f64)> {
         Key::WindHead => (Quantity::TailwindMps, -1.0),
         _ => return None,
     })
-}
-
-/// "1 solution", "no solutions".
-pub fn count(n: usize) -> String {
-    match n {
-        0 => "no solutions".into(),
-        1 => "1 solution".into(),
-        n => format!("{n} solutions"),
-    }
 }
 
 impl Ask {
@@ -302,33 +293,6 @@ impl Ask {
         }
     }
 
-    /// What the question asks, in words: "distance at the far zero", or
-    /// "moved: distance at the far zero" in a shot named moved.
-    pub fn describe(&self) -> String {
-        let name = match self.asked {
-            Asked::Measure(o) => o.name(),
-            Asked::Key(k) => k.path(),
-        };
-        let words = self.describe_query(name);
-        if self.shot_name.is_empty() {
-            words
-        } else {
-            format!("{}: {words}", self.shot_name)
-        }
-    }
-
-    fn describe_query(&self, name: &str) -> String {
-        match self.query {
-            Query::At(at) => format!("{name} at {}", describe_at(at)),
-            Query::Where(c) => format!("{name} where {}", describe_condition(c, " = ")),
-            Query::Inverse { condition, at } => format!(
-                "{name} where {} at {}",
-                describe_condition(condition, " = "),
-                describe_at(at)
-            ),
-        }
-    }
-
     /// The error for a solver failure while answering.
     fn error(&self, e: Error) -> String {
         match e {
@@ -455,74 +419,103 @@ impl Ask {
         Ok(Answer::Set(out))
     }
 
-    /// A value in this question's unit: (value, "unit  ±σ").
-    pub fn format_value(&self, value: f64, sigma: f64) -> (String, String) {
-        if self.asked == Asked::Measure(Observed::Mach) {
-            // No unit: the leading gap keeps the ± in its own column.
-            let rest = if sigma.is_finite() {
-                format!("  ±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
-            } else {
-                "  free".into()
-            };
-            return (fixed(value, 2), rest);
-        }
-        // Inputs named by where the wind comes from are shown that way.
-        let (value, label) = match self.asked {
-            Asked::Key(Key::WindFromRight) => (
-                value.abs(),
-                if value >= 0.0 {
-                    " from the right"
+    /// What the question is about, as the subject of a fact line:
+    /// `velocity at 800yd`, `moved: distance at far zero`, or for a place
+    /// where a condition holds, `distance at energy=1000ft-lb falling`
+    /// with the way it was passing.
+    pub fn subject(&self, way: Direction) -> String {
+        let words = match (self.asked, self.query) {
+            (Asked::Measure(o), Query::At(at)) => {
+                format!("{} at {}", o.name(), report::at_text(at))
+            }
+            (Asked::Measure(o), Query::Where(c)) => {
+                let way = if c.direction == Direction::Either {
+                    way
                 } else {
-                    " from the left"
-                },
-            ),
-            Asked::Key(Key::WindHead) => (
-                value.abs(),
-                if value >= 0.0 {
-                    " headwind"
-                } else {
-                    " tailwind"
-                },
-            ),
-            _ => (value, ""),
+                    c.direction
+                };
+                format!("{} at {}", o.name(), report::condition_text(c, way))
+            }
+            (Asked::Key(k), _) => k.path().to_string(),
+            (Asked::Measure(_), Query::Inverse { .. }) => unreachable!("an inverse asks a key"),
         };
-        let p = places(&self.unit);
-        let shown = fixed(to_unit(value, &self.unit), p);
-        let unit = report::unit_label(&self.unit);
-        let spread = to_unit_difference(sigma, &self.unit);
-        let rest = if spread.is_finite() {
-            // An uncertainty too small for the value's decimals gets one more.
-            let q = if spread > 0.0 && fixed(spread, p).trim_matches(['0', '.']).is_empty() {
-                p + 1
-            } else {
-                p
-            };
-            format!("{unit}  ±{}", fixed(spread, q))
+        if self.shot_name.is_empty() {
+            words
         } else {
-            format!("{unit}  free")
-        };
-        (shown, format!("{rest}{label}"))
-    }
-
-    /// An answer in this question's unit: (value, "unit  ±σ"). A set of
-    /// solutions is shown by [`report::answers`].
-    pub fn format(&self, answer: &Answer) -> (String, String) {
-        match answer {
-            Answer::Never(_) => ("none".into(), String::new()),
-            Answer::Value { value, sigma, .. } => self.format_value(*value, *sigma),
-            Answer::Set(s) => (count(s.found.len()), String::new()),
+            format!("{}: {words}", self.shot_name)
         }
     }
 
-    /// An answer as a row of a report. One with no value says why, in place
-    /// of the note.
-    pub fn row(&self, label: &str, answer: &Answer, note: &str) -> report::Row {
-        let (value, rest) = self.format(answer);
-        let note = match answer {
-            Answer::Never(t) => report::not_reached(*t),
-            _ => note.to_string(),
+    /// A value in this question's unit, as a fact line writes it: the value
+    /// against its unit, and its uncertainty in the same unit.
+    pub fn fact_value(&self, value: f64, sigma: f64) -> (String, String) {
+        let p = if self.unit.is_empty() {
+            2
+        } else {
+            places(&self.unit)
         };
-        (label.to_string(), value, rest, note)
+        let shown = if self.unit.is_empty() {
+            fixed(value, p)
+        } else {
+            crate::lines::with_unit(&fixed(to_unit(value, &self.unit), p), &self.unit)
+        };
+        let spread = if self.unit.is_empty() {
+            sigma
+        } else {
+            to_unit_difference(sigma, &self.unit)
+        };
+        // An uncertainty too small for the value's decimals gets one more.
+        let q = if spread > 0.0 && fixed(spread, p).trim_matches(['0', '.']).is_empty() {
+            p + 1
+        } else {
+            p
+        };
+        (shown, fixed(spread, q))
+    }
+
+    /// The answer as fact lines: one for a value, one for each solution of a
+    /// set, and `none` where there is none, with why as a comment. Notes on
+    /// a set go to standard error, in `notes`.
+    pub fn lines(&self, answer: &Answer, notes: &mut Vec<String>) -> String {
+        use crate::lines::fact;
+        match answer {
+            Answer::Value { value, sigma, .. } => {
+                let (v, s) = self.fact_value(*value, *sigma);
+                // A shot of its own answers an input: say which question.
+                let said = match self.asked {
+                    Asked::Key(_) => self.text.as_str(),
+                    Asked::Measure(_) => "",
+                };
+                fact(&self.subject(Direction::Either), &v, Some(&s), said)
+            }
+            Answer::Never(t) => fact(
+                &self.subject(Direction::Either),
+                "none",
+                None,
+                &report::not_reached(*t),
+            ),
+            Answer::Set(set) => {
+                let mut out = String::new();
+                for f in &set.found {
+                    let way = match f.label.as_str() {
+                        "rising" => Direction::Rising,
+                        "falling" => Direction::Falling,
+                        _ => Direction::Either,
+                    };
+                    let (v, s) = self.fact_value(f.value, f.sigma);
+                    out += &fact(&self.subject(way), &v, Some(&s), "");
+                }
+                let mut why = set.notes.iter();
+                if set.found.is_empty() {
+                    let first = why.next().map_or("", String::as_str);
+                    out += &fact(&self.subject(Direction::Either), "none", None, first);
+                }
+                for n in why {
+                    notes.push(format!("\"{}\": {n}", self.text));
+                }
+                out
+            }
+        }
     }
 }
 

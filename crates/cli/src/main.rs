@@ -13,13 +13,15 @@ mod build;
 mod commands;
 mod failure;
 mod input;
+mod lines;
 mod report;
 mod units;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use failure::Failure;
+use lines::Printed;
 use report::{Angle, Column, System, Units};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -125,9 +127,6 @@ struct TableArgs {
     /// A column and optional unit, e.g. --show "elevation moa"; repeatable
     #[arg(long = "show", value_name = "COLUMN [UNIT]")]
     show: Vec<String>,
-    /// Write CSV, with an uncertainty column after each value
-    #[arg(long)]
-    csv: bool,
 }
 
 #[derive(Args)]
@@ -188,7 +187,7 @@ fn presets() -> String {
     out
 }
 
-fn table(args: TableArgs) -> Result<String, Failure> {
+fn table(args: TableArgs) -> Result<Printed, Failure> {
     let system = args.inputs.system();
     let unit = system.distance();
     let range = match &args.range {
@@ -207,26 +206,17 @@ fn table(args: TableArgs) -> Result<String, Failure> {
                 .map(|c| Column::parse(c, system))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let (table, note) =
-            report::table(system, run.spec, run.solution, &columns, range, args.csv)?;
-        if args.csv {
-            // Beside the CSV, not in it, so that the CSV stays readable.
-            if let Some(note) = note {
-                eprintln!("note: {note}");
-            }
-            return Ok(table);
-        }
-        let mut out = report::table_summary(run.spec, run.built, run.solution) + &table;
-        if let Some(note) = note {
-            out += &format!("\n  {note}\n");
-        }
-        Ok(out)
+        let (table, note) = report::table(system, run.spec, run.solution, &columns, range)?;
+        Ok(Printed {
+            out: lines::comment(&report::status_line(run.solution)) + &table,
+            notes: note.into_iter().collect(),
+        })
     })
 }
 
-fn run(cli: Cli) -> Result<String, Failure> {
+fn run(cli: Cli) -> Result<Printed, Failure> {
     match cli.command {
-        Command::Presets => Ok(presets()),
+        Command::Presets => Ok(presets().into()),
         Command::Check(inputs) => {
             let changes = commands::changes(&inputs, &commands::Plan::default());
             let spec = input::gather(&inputs.files, &changes)?;
@@ -235,7 +225,7 @@ fn run(cli: Cli) -> Result<String, Failure> {
                 .problem()
                 .analyse()
                 .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-            Ok(report::check(&spec, &built, &analysis))
+            Ok(report::check(inputs.system(), &spec, &built, &analysis).into())
         }
         Command::Solve(args) => {
             let plan = commands::Plan {
@@ -244,8 +234,14 @@ fn run(cli: Cli) -> Result<String, Failure> {
             };
             let system = args.inputs.system();
             commands::solved(&args.inputs, &plan, |run| {
-                Ok(report::solve(system, run.spec, run.built, run.solution)
-                    + &report::answers(&run.answers))
+                let (answers, notes) = report::answers(&run.answers);
+                Ok(Printed {
+                    out: lines::followed_by(
+                        &report::solve(system, run.spec, run.built, run.solution),
+                        &answers,
+                    ),
+                    notes,
+                })
             })
         }
         Command::Table(args) => table(args),
@@ -274,13 +270,25 @@ fn emit(to: &mut impl Write, out: &str) -> std::io::Result<()> {
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(out) => match emit(&mut std::io::stdout().lock(), &out) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("error: writing the output: {e}");
-                ExitCode::FAILURE
+        Ok(printed) => {
+            for note in &printed.notes {
+                eprintln!("note: {note}");
             }
-        },
+            let stdout = std::io::stdout();
+            // Lined up for people; single spaces for programs.
+            let out = if stdout.is_terminal() {
+                lines::pad(&printed.out)
+            } else {
+                printed.out
+            };
+            match emit(&mut stdout.lock(), &out) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: writing the output: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(failure) => {
             eprintln!("{}", failure.text());
             ExitCode::from(failure.status())

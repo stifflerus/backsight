@@ -173,15 +173,6 @@ pub fn format_quantity(system: System, q: Quantity, value: f64, sigma: Option<f6
     out
 }
 
-/// A solved quantity as (value, "unit ±σ" and any wind side), for aligning.
-fn split_quantity(system: System, q: Quantity, value: f64, sigma: f64) -> (String, String) {
-    let whole = format_quantity(system, q, value, Some(sigma));
-    match whole.split_once(' ') {
-        Some((v, rest)) => (v.to_string(), rest.to_string()),
-        None => (whole, String::new()),
-    }
-}
-
 /// A point on the trajectory, in words, in the units it was written in.
 pub fn describe_at(at: At) -> String {
     let written = |si: f64, unit: &str| format!("{} {unit}", plain(to_unit(si, unit)));
@@ -196,6 +187,39 @@ pub fn describe_at(at: At) -> String {
         At::FallingTo(h, u) => format!("falling to {}", written(h, u)),
         At::Crossing(c) => describe_condition(c, " "),
     }
+}
+
+/// A point on the trajectory as input writes it: `800yd`, `far zero`,
+/// `mach 1.2`, `energy=1000ft-lb falling`.
+pub fn at_text(at: At) -> String {
+    let written = |si: f64, unit: &str| crate::lines::with_unit(&plain(to_unit(si, unit)), unit);
+    match at {
+        At::DistanceM(d, u) | At::TimeS(d, u) => written(d, u),
+        At::Highest => "highest".into(),
+        At::Apex => "apex".into(),
+        At::NearZero => "near zero".into(),
+        At::FarZero => "far zero".into(),
+        At::Mach(m) => format!("mach {m}"),
+        At::RisingTo(h, u) => format!("rising to {}", written(h, u)),
+        At::FallingTo(h, u) => format!("falling to {}", written(h, u)),
+        At::Crossing(c) => condition_text(c, c.direction),
+    }
+}
+
+/// A condition as input writes it, `energy=1000ft-lb`, and the way it
+/// passes, if one is given.
+pub fn condition_text(c: crate::input::Condition, way: backsight_core::Direction) -> String {
+    let value = if c.unit.is_empty() {
+        plain(c.value)
+    } else {
+        crate::lines::with_unit(&plain(to_unit(c.value, c.unit)), c.unit)
+    };
+    let way = match way {
+        backsight_core::Direction::Rising => " rising",
+        backsight_core::Direction::Falling => " falling",
+        backsight_core::Direction::Either => "",
+    };
+    format!("{}={value}{way}", c.observed.name())
 }
 
 /// A condition in words: "energy 1000 ft-lb", "height = 1 in, falling",
@@ -313,7 +337,7 @@ fn notes(out: &mut String, spec: &Spec, built: &Built) {
     }
 }
 
-pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
+pub fn check(system: System, spec: &Spec, built: &Built, a: &Analysis) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
     let mut first = true;
@@ -335,8 +359,30 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         }
     }
     for g in &built.given {
-        let prior = if g.fact.sigma > 0.0 { ", a prior" } else { "" };
+        let prior = if g.default_sigma {
+            let (unit, places) = system.unit(g.quantity);
+            let sigma = fixed(to_unit_difference(g.fact.sigma, unit), places + 1);
+            format!(
+                ", a prior, +- {sigma}{} by default",
+                crate::lines::plain_unit(unit)
+            )
+        } else if g.fact.sigma > 0.0 {
+            ", a prior".to_owned()
+        } else {
+            String::new()
+        };
         given(format!("{} \"{}\" ({}{prior})", g.name, g.text, g.source));
+    }
+    for (l, f) in built.labels.iter().zip(built.observations()) {
+        if l.default_sigma {
+            let (unit, places) = system.observed_unit(l.observed);
+            let sigma = fixed(to_unit_difference(f.sigma, unit), places + 1);
+            given(format!(
+                "{}, +- {sigma}{} by default",
+                describe_label(l),
+                crate::lines::plain_unit(unit)
+            ));
+        }
     }
     let unknowns = built.unknowns();
     let open: Vec<(Quantity, bool)> = unknowns
@@ -657,215 +703,100 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// The answers to `--ask` questions, aligned. A question with a set of
-/// solutions gets a heading saying how many, and a line for each.
-pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
-    use crate::ask::{Answer, count};
-    let mut out = String::new();
-    if answered.is_empty() {
-        return out;
-    }
-    let _ = writeln!(out, "\n  answers");
-    let mut rows = Vec::new();
-    let flush = |rows: &mut Vec<Row>, out: &mut String| {
-        for line in aligned(rows).lines() {
-            let _ = writeln!(out, "  {line}");
-        }
-        rows.clear();
-    };
-    for (q, a) in answered {
-        match a {
-            Answer::Set(s) => {
-                flush(&mut rows, &mut out);
-                let more = if s.maybe_more { ", or more" } else { "" };
-                let _ = writeln!(out, "    {}: {}{more}", q.describe(), count(s.found.len()));
-                let found: Vec<Row> = s
-                    .found
-                    .iter()
-                    .map(|f| {
-                        let (value, rest) = q.format_value(f.value, f.sigma);
-                        (f.label.clone(), value, rest, String::new())
-                    })
-                    .collect();
-                for line in aligned(&found).lines() {
-                    let _ = writeln!(out, "    {line}");
-                }
-                for note in &s.notes {
-                    let _ = writeln!(out, "      {note}");
-                }
-            }
-            _ => rows.push(q.row(&q.describe(), a, "")),
-        }
-    }
-    flush(&mut rows, &mut out);
-    out
-}
-
-/// A row of a report: label, value, unit and uncertainty, and a note.
-pub type Row = (String, String, String, String);
-
-/// Rows with each column lined up.
-pub fn aligned(rows: &[Row]) -> String {
-    aligned_groups(&[rows.to_vec()]).remove(0)
-}
-
-/// Groups of rows, each group as its own text, lined up across all groups so
-/// that tables printed one after another share their columns.
-///
-/// Values line up on their last digit. The unit and the uncertainty after it
-/// (written as `"unit  ±sigma"`) get columns of their own, as does the note.
-pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
-    struct Cells<'a> {
-        label: &'a str,
-        value: &'a str,
-        unit: &'a str,
-        spread: &'a str,
-        note: &'a str,
-    }
-    fn cells(r: &Row) -> Cells<'_> {
-        let (label, value, rest, note) = r;
-        let (unit, spread) = rest.split_once("  ").unwrap_or((rest.as_str(), ""));
-        Cells {
-            label,
-            value,
-            unit,
-            spread: spread.trim_start(),
-            note,
-        }
-    }
-    let all: Vec<Vec<Cells>> = groups
+/// The answers to questions as fact lines, and the notes that go with
+/// them.
+pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> (String, Vec<String>) {
+    let mut notes = Vec::new();
+    let out = answered
         .iter()
-        .map(|g| g.iter().map(cells).collect())
+        .map(|(q, a)| q.lines(a, &mut notes))
         .collect();
-    let width = |f: for<'b> fn(&'b Cells<'b>) -> &'b str| {
-        all.iter()
-            .flatten()
-            .map(|c| f(c).chars().count())
-            .max()
-            .unwrap_or(0)
-    };
-    let wl = width(|c| c.label);
-    let wv = width(|c| c.value);
-    let wu = width(|c| c.unit);
-    let ws = width(|c| c.spread);
-    let wn = width(|c| c.note);
-    // Notes are mostly numbers with a unit: right-align them so they line up.
-    let notes_right = all
-        .iter()
-        .flatten()
-        .filter(|c| !c.note.is_empty())
-        .all(|c| {
-            c.note
-                .split(' ')
-                .next()
-                .is_some_and(|n| n.parse::<f64>().is_ok())
-        });
-    all.iter()
-        .map(|rows| {
-            let mut out = String::new();
-            for c in rows {
-                let mut line = format!("  {:wl$}  {:>wv$} {:wu$}", c.label, c.value, c.unit);
-                if ws > 0 {
-                    let _ = write!(line, "  {:ws$}", c.spread);
-                }
-                if !c.note.is_empty() {
-                    if notes_right {
-                        let _ = write!(line, "   {:>wn$}", c.note);
-                    } else {
-                        let _ = write!(line, "   {}", c.note);
-                    }
-                }
-                let _ = writeln!(out, "{}", line.trim_end());
-            }
-            out
-        })
-        .collect()
+    (out, notes)
 }
 
+/// The key that a quantity is given by, and the sign that turns the
+/// quantity into the key's value: the winds are named by where they come
+/// from.
+pub fn key_of(q: Quantity) -> (&'static str, f64) {
+    match q {
+        Quantity::MuzzleVelocityMps => ("load.velocity", 1.0),
+        Quantity::BallisticCoefficientKgM2 => ("load.bc", 1.0),
+        Quantity::MassKg => ("load.mass", 1.0),
+        Quantity::ElevationRad => ("rifle.elevation", 1.0),
+        Quantity::AzimuthRad => ("rifle.azimuth", 1.0),
+        Quantity::SightHeightM => ("rifle.sight_height", 1.0),
+        Quantity::LookAngleRad => ("shot.look_angle", 1.0),
+        Quantity::CrosswindMps => ("wind.from_right", -1.0),
+        Quantity::TailwindMps => ("wind.head", -1.0),
+        Quantity::TemperatureK => ("weather.temperature", 1.0),
+        Quantity::StationPressurePa => ("weather.station_pressure", 1.0),
+        Quantity::Humidity => ("weather.humidity", 1.0),
+        Quantity::AltitudeM => ("weather.altitude", 1.0),
+        _ => ("?", 1.0),
+    }
+}
+
+/// An unknown as the subject of a fact line: `load.bc`, or
+/// `moved: rifle.elevation` in a later shot.
+fn unknown_subject(built: &Built, e: &backsight_core::Estimate<f64>) -> String {
+    let key = key_of(e.quantity).0;
+    match built.shot_names.get(e.shot) {
+        Some(name) if !name.is_empty() => format!("{name}: {key}"),
+        _ => key.to_string(),
+    }
+}
+
+/// A solved quantity as a fact line's value and uncertainty, in the unit
+/// it is shown in.
+pub fn quantity_value(system: System, q: Quantity, value: f64, sigma: f64) -> (String, String) {
+    let (unit, places) = system.unit(q);
+    let sign = key_of(q).1;
+    let shown = crate::lines::with_unit(&fixed(to_unit(sign * value, unit), places), unit);
+    (shown, fixed(to_unit_difference(sigma, unit), places + 1))
+}
+
+/// Every unknown as a fact line, after a comment with the counts, and the
+/// strong correlations as comments. An unknown the facts leave free is
+/// `free`, with what would fix it.
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
-    let mut out = String::new();
-    notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(s));
+    use crate::lines::{comment, fact};
+    let mut out = comment(&status_line(s));
     let estimates = s.estimates();
-    let rows: Vec<Row> = estimates
-        .iter()
-        .map(|e| {
-            let (value, rest) = split_quantity(system, e.quantity, e.value, e.sigma);
-            // "unit  ±σ" stays together for aligned(); a wind side after it is a note.
-            let (unit, spread) = rest.split_once("  ").unwrap_or((&rest, ""));
-            let (spread, side) = spread.split_once(' ').unwrap_or((spread, ""));
-            let mut note = side.to_string();
-            if e.is_free() {
-                note = hint(e.quantity, spec).to_string();
-            }
-            let rest = if spread.is_empty() {
-                unit.to_string()
-            } else {
-                format!("{unit}  {spread}")
-            };
-            (built.unknown_name(e.shot, e.quantity), value, rest, note)
-        })
-        .collect();
-    out.push_str(&aligned(&rows));
-    let mut pairs = Vec::new();
+    for e in estimates {
+        let subject = unknown_subject(built, e);
+        if e.is_free() {
+            out += &fact(&subject, "free", None, hint(e.quantity, spec));
+        } else {
+            let (v, sigma) = quantity_value(system, e.quantity, e.value, e.sigma);
+            out += &fact(&subject, &v, Some(&sigma), "");
+        }
+    }
     for i in 0..estimates.len() {
         for j in i + 1..estimates.len() {
             if estimates[i].is_free() || estimates[j].is_free() {
                 continue;
             }
-            let r = s.correlation(i, j);
+            // Signs follow the keys: a wind is where it comes from.
+            let sign = key_of(estimates[i].quantity).1 * key_of(estimates[j].quantity).1;
+            let r = sign * s.correlation(i, j);
             if r.abs() >= 0.5 {
-                let name =
-                    |e: &backsight_core::Estimate<f64>| built.unknown_name(e.shot, e.quantity);
-                pairs.push(format!(
-                    "{}–{} {r:+.2}",
-                    name(&estimates[i]),
-                    name(&estimates[j])
+                out += &comment(&format!(
+                    "correlation {} {} {r:+.2}",
+                    unknown_subject(built, &estimates[i]),
+                    unknown_subject(built, &estimates[j])
                 ));
             }
         }
     }
-    for (i, pair) in pairs.iter().enumerate() {
-        if i == 0 {
-            let _ = writeln!(out, "\n  correlated   {pair}");
-        } else {
-            let _ = writeln!(out, "               {pair}");
-        }
-    }
-    let mut defaults: Vec<_> = built
-        .labels
-        .iter()
-        .zip(built.observations())
-        .filter(|(l, _)| l.default_sigma)
-        .map(|(l, f)| {
-            let (unit, places) = system.observed_unit(l.observed);
-            format!(
-                "±{:.*} {} on {}",
-                places + 1,
-                to_unit_difference(f.sigma, unit),
-                unit,
-                describe_label(l)
-            )
-        })
-        .collect();
-    defaults.extend(built.given.iter().filter(|g| g.default_sigma).map(|g| {
-        let (unit, places) = system.unit(g.quantity);
-        format!(
-            "±{} {} on {} \"{}\" ({})",
-            fixed(to_unit_difference(g.fact.sigma, unit), places + 1),
-            unit_label(unit),
-            g.name,
-            g.text,
-            g.source
-        )
-    }));
-    if !defaults.is_empty() {
-        let _ = writeln!(out, "\n  default uncertainties used (none given):");
-        for d in defaults {
-            let _ = writeln!(out, "    {d}");
-        }
-    }
     out
+}
+
+/// What standard error says beside the answers: what the command line
+/// changed. Default uncertainties are not repeated on every run: `check`
+/// lists them.
+pub fn notes_of(spec: &Spec, built: &Built) -> Vec<String> {
+    let squeeze = |n: &String| n.split_whitespace().collect::<Vec<_>>().join(" ");
+    spec.notes.iter().chain(&built.notes).map(squeeze).collect()
 }
 
 /// A column of a range table.
@@ -907,35 +838,13 @@ impl Column {
         Ok(Column { what, mach, unit })
     }
 
-    fn header(&self) -> String {
-        if self.mach {
-            return "mach".into();
-        }
-        let name = match self.what {
-            Observed::Elevation => "up",
-            Observed::Windage => "right",
-            Observed::Height => "height",
-            Observed::Right => "drift",
-            Observed::Velocity => "velocity",
-            Observed::Time => "time",
-            Observed::Energy => "energy",
-            Observed::Distance => "distance",
-            Observed::Mach => "mach",
-        };
-        format!("{name} {}", self.unit)
+    /// What the column measures, as a fact line names it.
+    fn name(&self) -> &'static str {
+        if self.mach { "mach" } else { self.what.name() }
     }
 
     fn measure(&self) -> Measure {
         crate::build::measure(self.what)
-    }
-
-    /// Whether to show the uncertainty in a text table.
-    fn shows_sigma(&self) -> bool {
-        !self.mach
-            && matches!(
-                self.what,
-                Observed::Elevation | Observed::Windage | Observed::Height | Observed::Right
-            )
     }
 
     fn places(&self) -> usize {
@@ -975,182 +884,70 @@ pub fn table_rows(range: (f64, f64, f64)) -> usize {
     ((end - start) / step + 1e-6).floor() as usize + 1
 }
 
-/// Decimals for the distance column, so that rows `step` apart (in the unit
-/// shown) never look the same: none for whole numbers, as few as show the
-/// start and step exactly, or else enough to tell the rows apart.
-pub fn distance_places(start: f64, step: f64) -> usize {
-    let whole = |x: f64, p: i32| {
-        let scaled = x * 10f64.powi(p);
-        (scaled - scaled.round()).abs() < 1e-6 * scaled.abs().max(1.0)
-    };
-    (0..=6)
-        .find(|&p| whole(start, p) && whole(step, p))
-        .map_or_else(
-            || (-step.log10()).ceil().clamp(0.0, 6.0) as usize,
-            |p| p as usize,
-        )
-}
-
-/// A range table, as text or CSV, down to the last row the bullet reaches,
-/// and a note on the rows left out if it does not reach them all.
+/// A range table as fact lines, a row of facts for each distance, down to
+/// the last one the bullet reaches, and a note on the rows left out if it
+/// does not reach them all.
 pub fn table(
     system: System,
     spec: &Spec,
     s: &Solution<f64>,
     columns: &[Column],
     range: (f64, f64, f64),
-    csv: bool,
 ) -> Result<(String, Option<String>), Failure> {
     let (start, _, step) = range;
     let shot = s.shot().map_err(error)?;
+    let unit = system.distance();
     // The free unknowns each column depends on, anywhere.
     let mut free = vec![Vec::<Quantity>::new(); columns.len()];
-    let mut row_at = |d: f64| -> Result<Vec<(f64, f64)>, Error> {
-        let mut row = Vec::new();
-        for c in columns {
-            let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
-            // Angles are undefined at the muzzle.
-            if angle && d <= 0.0 {
-                row.push((f64::NAN, f64::NAN));
-                continue;
-            }
-            let measure = if c.mach { Measure::Mach } else { c.measure() };
-            let p = s.predict(Event::distance(d), measure)?;
-            for q in crate::ask::free_of(s, &p) {
-                if !free[row.len()].contains(&q) {
-                    free[row.len()].push(q);
-                }
-            }
-            if c.mach {
-                row.push((p.value, p.sigma));
-                continue;
-            }
-            row.push((
-                to_unit(p.value, &c.unit),
-                to_unit_difference(p.sigma, &c.unit),
-            ));
-        }
-        Ok(row)
-    };
-    let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut distances = Vec::new();
+    let mut out = String::new();
     // Stop at the first row the bullet does not reach. Distance only grows
     // along the flight, so no row after it is reached either.
     let mut note = None;
-    for i in 0..table_rows(range) {
+    'rows: for i in 0..table_rows(range) {
         let d = start + step * i as f64;
-        let distance = to_unit(d, system.distance());
-        match row_at(d) {
-            Ok(row) => rows.push(row),
-            Err(Error::NotReached) => {
-                note = Some(format!(
-                    "{} {} and beyond: {}",
-                    plain(distance),
-                    system.distance(),
-                    not_reached(shot.max_time_s)
-                ));
-                break;
+        let at = crate::lines::with_unit(&plain(to_unit(d, unit)), unit);
+        let mut row = String::new();
+        for (k, c) in columns.iter().enumerate() {
+            let angle = !c.mach && matches!(c.what, Observed::Elevation | Observed::Windage);
+            // Angles are undefined at the muzzle.
+            if angle && d <= 0.0 {
+                continue;
             }
-            Err(e) => return Err(error(e).into()),
+            let measure = if c.mach { Measure::Mach } else { c.measure() };
+            let p = match s.predict(Event::distance(d), measure) {
+                Ok(p) => p,
+                Err(Error::NotReached) => {
+                    note = Some(format!("{at} and beyond: {}", not_reached(shot.max_time_s)));
+                    break 'rows;
+                }
+                Err(e) => return Err(error(e).into()),
+            };
+            for q in crate::ask::free_of(s, &p) {
+                if !free[k].contains(&q) {
+                    free[k].push(q);
+                }
+            }
+            let (value, sigma) = if c.mach {
+                (fixed(p.value, 2), fixed(p.sigma, 2))
+            } else {
+                let places = c.places();
+                (
+                    crate::lines::with_unit(&fixed(to_unit(p.value, &c.unit), places), &c.unit),
+                    fixed(to_unit_difference(p.sigma, &c.unit), places),
+                )
+            };
+            row += &crate::lines::fact(&format!("{} at {at}", c.name()), &value, Some(&sigma), "");
         }
-        distances.push(distance);
+        out += &row;
     }
     let free_columns: Vec<(String, Vec<Quantity>)> = columns
         .iter()
         .zip(free)
         .filter(|(_, free)| !free.is_empty())
-        .map(|(c, free)| (format!("the {} column", c.header()), free))
+        .map(|(c, free)| (format!("the {} column", c.name()), free))
         .collect();
     if !free_columns.is_empty() {
         return Err(self::free(spec, &free_columns));
-    }
-
-    let places = distance_places(
-        to_unit(start, system.distance()),
-        to_unit(step, system.distance()),
-    );
-    let mut out = String::new();
-    if csv {
-        let mut header = vec![format!("distance_{}", system.distance())];
-        for c in columns {
-            let h = c.header().replace([' ', '/'], "_");
-            header.push(h.clone());
-            header.push(format!("{h}_sigma"));
-        }
-        let _ = writeln!(out, "{}", header.join(","));
-        for (d, row) in distances.iter().zip(&rows) {
-            let mut cells = vec![fixed(*d, places.max(3))];
-            for (c, (v, sg)) in columns.iter().zip(row) {
-                // Three places more than the text table: plenty for any use.
-                let places = if c.mach { 4 } else { c.places() + 3 };
-                let cell = |x: f64| {
-                    if x.is_nan() {
-                        String::new()
-                    } else {
-                        fixed(x, places)
-                    }
-                };
-                cells.push(cell(*v));
-                cells.push(cell(*sg));
-            }
-            let _ = writeln!(out, "{}", cells.join(","));
-        }
-        return Ok((out, note));
-    }
-
-    // Each cell is a value and, for some columns, its uncertainty: two
-    // sub-columns, so values line up on their last digit and the ± with them.
-    let mut header = vec![system.distance().to_string()];
-    header.extend(columns.iter().map(|c| c.header()));
-    let mut grid: Vec<Vec<(String, String)>> = Vec::new();
-    for (d, row) in distances.iter().zip(&rows) {
-        let mut cells = vec![(fixed(*d, places), String::new())];
-        for (c, (v, sg)) in columns.iter().zip(row) {
-            let places = if c.mach { 2 } else { c.places() };
-            cells.push(if v.is_nan() {
-                ("-".into(), String::new())
-            } else if c.shows_sigma() {
-                (fixed(*v, places), format!("±{}", fixed(*sg, places)))
-            } else {
-                (fixed(*v, places), String::new())
-            });
-        }
-        grid.push(cells);
-    }
-    let width = |j: usize, f: fn(&(String, String)) -> &String| {
-        grid.iter()
-            .map(|r| f(&r[j]).chars().count())
-            .max()
-            .unwrap_or(0)
-    };
-    let layout: Vec<(usize, usize, usize)> = (0..header.len())
-        .map(|j| {
-            let (wv, ws) = (width(j, |c| &c.0), width(j, |c| &c.1));
-            let body = if ws > 0 { wv + 1 + ws } else { wv };
-            // A header wider than the values pads the values on the left.
-            let pad = header[j].chars().count().saturating_sub(body);
-            (pad + wv, ws, pad + body)
-        })
-        .collect();
-    let line: Vec<_> = header
-        .iter()
-        .zip(&layout)
-        .map(|(h, &(_, _, w))| format!("{h:>w$}"))
-        .collect();
-    let _ = writeln!(out, "{}", line.join("   ").trim_end());
-    for r in &grid {
-        let line: Vec<_> = r
-            .iter()
-            .zip(&layout)
-            .map(|((v, sg), &(wv, ws, _))| {
-                if ws > 0 {
-                    format!("{v:>wv$} {sg:ws$}")
-                } else {
-                    format!("{v:>wv$}")
-                }
-            })
-            .collect();
-        let _ = writeln!(out, "{}", line.join("   ").trim_end());
     }
     Ok((out, note))
 }
@@ -1162,14 +959,6 @@ pub fn fixed(v: f64, places: usize) -> String {
         Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string(),
         _ => text,
     }
-}
-
-/// The short summary printed above a table.
-pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
-    let mut out = String::new();
-    notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(s));
-    out
 }
 
 #[cfg(test)]
@@ -1186,23 +975,6 @@ mod tests {
         // Past the old limit of 10,001 rows: 0..100 yd every millimetre.
         assert_eq!(table_rows((0.0, 100.0 * yd, 0.001)), 91_441);
         assert_eq!(table_rows((0.0, 1000.0, 0.01)), 100_001);
-    }
-
-    #[test]
-    fn the_distance_column_tells_rows_apart() {
-        assert_eq!(distance_places(100.0, 100.0), 0);
-        assert_eq!(distance_places(0.0, 1.5), 1);
-        assert_eq!(distance_places(0.0, 0.25), 2);
-        assert_eq!(distance_places(0.5, 1.0), 1);
-        // 1 mm in yards is 0.0010936 yd, never whole: enough places that
-        // rows a step apart differ.
-        let step = 0.001 / 0.9144;
-        let p = distance_places(0.0, step);
-        assert_eq!(p, 3);
-        let shown: Vec<String> = (0..20).map(|i| fixed(i as f64 * step, p)).collect();
-        assert!(shown.windows(2).all(|w| w[0] != w[1]), "{shown:?}");
-        // A step that is whole after float noise is still whole.
-        assert_eq!(distance_places(0.0, 0.1 * 3.0), 1);
     }
 
     #[test]
