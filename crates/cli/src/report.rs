@@ -4,7 +4,7 @@ use crate::build::{Built, Label, name_of};
 use crate::input::{At, Key, Observed, Spec};
 use crate::units::{plain, to_unit, to_unit_difference};
 use backsight_core::{
-    Analysis, Constraint, Error, Event, INCONSISTENT_SIGMAS, Measure, Quantity, Solution, Status,
+    Analysis, Constraint, Error, Event, MISSED_SIGMAS, Measure, Quantity, Solution, Status, Stopped,
 };
 use clap::ValueEnum;
 use std::fmt::Write;
@@ -428,67 +428,64 @@ pub fn error(e: Error) -> String {
             Some(key) => format!("{key} is out of the range the calculation accepts"),
             None => format!("invalid input: {what}"),
         },
-        Error::NotReached => {
-            "the trajectory does not reach an observation or table row within settings.max_time"
-                .into()
-        }
-        Error::Unreachable => {
-            "no answer found: the closest fit from this starting point misses an observation".into()
-        }
-        Error::NoConvergence => "the solver did not settle on an answer".into(),
-        Error::AtBound(q) => format!(
-            "the best fit puts {} at the edge of its valid range; check the data",
-            name_of(q)
-        ),
         e => e.to_string(),
     }
 }
 
-/// Explains why solving `built` failed. If the search never got started, or
-/// ended nowhere, this lists every fact that is not met, with what the
-/// bullet did instead. The search follows one trajectory from one starting
-/// point, so it cannot tell a fact that is impossible from one it did not
-/// find, and must not say that it can.
-pub fn no_answer(system: System, built: &Built, e: Error) -> String {
-    let (tried, unmet) = match e {
-        Error::NotReached => (
-            "the first trajectory tried does not meet",
-            unreached(system, built),
-        ),
-        Error::Unreachable => (
-            "the closest fit from this starting point does not meet",
-            built
-                .problem()
-                .closest()
-                .map(|s| missed(system, built, &s))
-                .unwrap_or_default(),
-        ),
-        _ => return error(e),
-    };
-    if unmet.is_empty() {
+/// Explains why solving `built` failed: every fact that is not met, with what
+/// the bullet did instead, and why the search stopped. The search follows one
+/// trajectory from one starting point, so it cannot tell a fact that is
+/// impossible from one it did not find, and must not say that it can.
+///
+/// Each line stands alone, labelled with what it is, so that a program can
+/// pick out the ones it wants.
+pub fn no_solution(system: System, built: &Built, e: Error) -> String {
+    let Error::NoSolution(why) = e else {
         return error(e);
+    };
+    let unmet = match built.problem().closest() {
+        Ok(fit) => missed(system, built, &fit),
+        // It never got as far as a fit.
+        Err(_) => unreached(system, built),
+    };
+    let mut out = String::from("no solution found\n");
+    let mut last = String::new();
+    for (fact, did) in unmet {
+        let line = format!("unmet: {fact}: {did}\n");
+        // The two halves of a zero are one fact, and often one reason.
+        if line != last {
+            out += &line;
+        }
+        last = line;
     }
-    format!(
-        "no answer found: {tried}\n{}  A longer time limit or different starting values might.",
-        fact_lines(&unmet)
-    )
+    out += &format!("stopped: {}\n", stopped(system, built, why));
+    out + "hint: try another starting value or longer settings.max_time, or check the facts"
 }
 
-/// Facts not met, each followed by what the bullet did instead.
-fn fact_lines(unmet: &[(String, String)]) -> String {
-    let mut out = String::new();
-    let mut last = "";
-    for (i, (fact, did)) in unmet.iter().enumerate() {
-        // The two halves of a zero are one fact, and often one reason.
-        if fact != last {
-            let _ = writeln!(out, "  {fact}");
-        } else if unmet[i - 1].1 == *did {
-            continue;
-        }
-        let _ = writeln!(out, "    {did}");
-        last = fact;
+/// Why a search for `built` stopped, naming a limit it hit.
+pub fn stopped(system: System, built: &Built, why: Stopped) -> String {
+    let limit = |q| built.problem().closest().and_then(|fit| fit.value(q));
+    match why {
+        Stopped::AtBound(q) => match limit(q) {
+            Ok(v) => format!(
+                "{} hit its limit, {}",
+                name_of(q),
+                format_quantity(system, q, v, None)
+            ),
+            Err(_) => format!("{} hit its limit", name_of(q)),
+        },
+        why => why.to_string(),
     }
-    out
+}
+
+/// How long a flight is followed.
+pub fn flight_limit(max_time_s: f64) -> String {
+    format!("{} s of flight (settings.max_time)", plain(max_time_s))
+}
+
+/// What is said of any place the bullet does not get to.
+pub fn not_reached(max_time_s: f64) -> String {
+    format!("not reached in {}", flight_limit(max_time_s))
 }
 
 /// Every fact whose place the starting trajectory does not get to, each with
@@ -515,7 +512,7 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     if let Some(w) = problem.weather {
         shot.atmosphere = w.atmosphere().ok()?;
     }
-    let time = format!("{} s of flight (settings.max_time)", plain(shot.max_time_s));
+    let time = flight_limit(shot.max_time_s);
     let extent = |m: Measure| shot.fly().and_then(|mut f| f.extent(m)).ok();
     let (measure, target) = match at {
         Event::Time(_) => return Some(format!("time: followed for {time}")),
@@ -578,7 +575,7 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     Some(format!("{}: {did}, in {time}", observed.name()))
 }
 
-/// Every fact a fit misses by more than [`INCONSISTENT_SIGMAS`], each with
+/// Every fact a fit misses by more than [`MISSED_SIGMAS`], each with
 /// the value it has there instead, and by how much.
 fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, String)> {
     let off = |sigmas: f64| {
@@ -587,7 +584,7 @@ fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, St
     };
     fit.residuals()
         .iter()
-        .filter(|r| r.normalized().abs() > INCONSISTENT_SIGMAS)
+        .filter(|r| r.normalized().abs() > MISSED_SIGMAS)
         .filter_map(|r| match r.constraint {
             Constraint::Observation(i) => {
                 let (o, l) = (&built.observations[i], &built.labels[i]);
@@ -662,28 +659,12 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
     Err(out.trim_end().to_string())
 }
 
-pub fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
+pub fn status_line(s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
     let worst = s.worst().map(|w| w.normalized().abs());
     let counts = format!("{m} constraint{}, {n} unknown{}", plural(m), plural(n));
     match (s.status(), worst) {
-        // The solver works from one starting point, so a misfit does not prove
-        // that the facts contradict each other.
-        (Status::Inconsistent, _) => {
-            let missed = missed(system, built, s);
-            // One wrong fact pulls the fit away from the right ones too.
-            let check = if missed.len() > 1 {
-                "\n  Check the one furthest off first."
-            } else {
-                ""
-            };
-            format!(
-                "Does not fit: {counts}\n  the closest fit from this starting point does not \
-                 meet\n{}  Different starting values might, or a fact may be wrong.{check}",
-                fact_lines(&missed)
-            )
-        }
         (Status::Determined, _) => format!("Determined: {counts}, fitted exactly"),
         (Status::Overdetermined, Some(x)) => {
             format!("Overdetermined: {counts}, all fit within {x:.1}σ")
@@ -741,10 +722,7 @@ pub fn answers(answered: &[(crate::ask::Ask, crate::ask::Answer)]) -> String {
                     let _ = writeln!(out, "      {note}");
                 }
             }
-            _ => {
-                let (value, rest) = q.format(a);
-                rows.push((q.describe(), value, rest, String::new()));
-            }
+            _ => rows.push(q.row(&q.describe(), a, "")),
         }
     }
     flush(&mut rows, &mut out);
@@ -835,7 +813,7 @@ pub fn aligned_groups(groups: &[Vec<Row>]) -> Vec<String> {
 pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(system, built, s));
+    let _ = writeln!(out, "{}\n", status_line(s));
     let estimates = s.estimates();
     let rows: Vec<Row> = estimates
         .iter()
@@ -1081,10 +1059,10 @@ pub fn table(
             Ok(row) => rows.push(row),
             Err(Error::NotReached) => {
                 note = Some(format!(
-                    "Not reached within settings.max_time ({} s): {} {} and beyond.",
-                    plain(shot.max_time_s),
+                    "{} {} and beyond: {}",
                     plain(distance),
-                    system.distance()
+                    system.distance(),
+                    not_reached(shot.max_time_s)
                 ));
                 break;
             }
@@ -1193,10 +1171,10 @@ pub fn fixed(v: f64, places: usize) -> String {
 }
 
 /// The short summary printed above a table.
-pub fn table_summary(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
+pub fn table_summary(spec: &Spec, built: &Built, s: &Solution<f64>) -> String {
     let mut out = String::new();
     notes(&mut out, spec, built);
-    let _ = writeln!(out, "{}\n", status_line(system, built, s));
+    let _ = writeln!(out, "{}\n", status_line(s));
     out
 }
 

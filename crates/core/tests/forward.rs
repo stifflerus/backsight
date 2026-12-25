@@ -199,7 +199,10 @@ fn banded_bc_with_equal_bands_changes_nothing() {
 #[test]
 fn bad_input_is_an_error() {
     let mut s = rifle::<f64>();
-    assert_eq!(s.zero_elevation(50_000.0, 0.0), Err(Error::Unreachable));
+    assert_eq!(
+        s.zero_elevation(50_000.0, 0.0),
+        Err(Error::NoSolution(Stopped::NotReached))
+    );
     s.muzzle_velocity_mps = f64::NAN;
     assert_eq!(
         s.at_distance(100.0),

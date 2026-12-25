@@ -80,7 +80,7 @@ pub struct Inputs {
     /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
     #[arg(long, value_enum, hide_possible_values = true)]
     pub angle: Option<Angle>,
-    /// Exit 3 if a fit misses a fact or is weak, or check finds free unknowns
+    /// Exit 3 if an answer is too uncertain, or check finds free unknowns
     #[arg(long)]
     pub strict: bool,
 }
@@ -213,17 +213,14 @@ fn table(args: TableArgs) -> Result<String, String> {
         if args.csv {
             // Beside the CSV, not in it, so that the CSV stays readable.
             if commands::fails_check(run.solution.status()) {
-                eprintln!(
-                    "warning: {}",
-                    report::status_line(system, run.built, run.solution)
-                );
+                eprintln!("warning: {}", report::status_line(run.solution));
             }
             if let Some(note) = note {
                 eprintln!("note: {note}");
             }
             return Ok(table);
         }
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution) + &table;
+        let mut out = report::table_summary(run.spec, run.built, run.solution) + &table;
         if let Some(note) = note {
             out += &format!("\n  {note}\n");
         }
@@ -241,7 +238,7 @@ fn run(cli: Cli) -> Result<String, String> {
             let analysis = built
                 .problem()
                 .analyse()
-                .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
+                .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
             if inputs.strict && (analysis.free_count() > 0 || !built.drag_given) {
                 commands::fail_check();
             }

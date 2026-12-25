@@ -70,12 +70,12 @@ The registry is fixed at build time. User-defined quantities and equations are o
 | Overdetermined | More data than unknowns | Weighted least-squares fit, report residuals |
 | Weakly determined | Solvable, but uncertainty is large | Solve **and warn** |
 | Underdetermined | Some combination is free | Report which quantities are free; allow sweeps |
-| Inconsistent | No solution fits within tolerance | Report the worst-fitting constraints |
+| No solution found | The closest fit misses the data | Fail, and report every constraint it misses |
 
 - **F11** Must report uncertainty for each solved quantity, and the correlation between them.
 - **F12** Must handle multiple solutions (low/high arc, near/far zero) through an explicit choice, never an arbitrary one.
 - **F13** Must accept prior knowledge, such as "BC is 0.30 ± 5 %", as a soft constraint.
-- **F14** Must report distinct failures: unreachable target, no convergence, at a bound, invalid input.
+- **F14** Must report invalid input apart from finding no solution, and say why the search stopped: the target was not reached, no improvement, at a bound, or still changing.
 - **F15** Should suggest which extra measurement would best reduce the uncertainty.
 - **F16** Should propagate uncertainty into query results ("drop 9.26 ± 0.15 mil").
 

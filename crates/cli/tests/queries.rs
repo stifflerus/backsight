@@ -193,7 +193,7 @@ fn no_solutions_says_what_the_measure_did() {
         energy[1].starts_with("the energy ran from 2283 ft-lb to"),
         "{energy:?}"
     );
-    assert!(energy[1].contains("30 s (settings.max_time)"));
+    assert!(energy[1].contains("in 30 s of flight (settings.max_time)"));
     let calm = r.block("distance where windage = 1 mil: no solutions");
     assert!(calm[1].contains("stayed at 0.00 mil"), "{calm:?}");
     let filtered = r.block("distance where height = -20 in, rising: no solutions");

@@ -29,10 +29,10 @@ pub fn check_failed() -> bool {
     FAILED_CHECK.load(Ordering::Relaxed)
 }
 
-/// Whether a solved status fails the solve's own check: the closest fit
-/// misses some of the facts, or an answer is too vague to rely on.
+/// Whether a solved status fails the solve's own check: an answer is too
+/// vague to rely on.
 pub fn fails_check(status: Status) -> bool {
-    matches!(status, Status::Inconsistent | Status::WeaklyDetermined)
+    status == Status::WeaklyDetermined
 }
 
 /// What a command adds to the user's inputs.
@@ -127,7 +127,7 @@ pub fn solved<T>(
     let problem = built.problem();
     let solution = problem
         .solve()
-        .map_err(|e| report::no_answer(inputs.system(), &built, e))?;
+        .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
     report::require_determined(&spec, &solution)?;
     if inputs.strict && fails_check(solution.status()) {
         fail_check();
@@ -226,26 +226,23 @@ fn crossing_asks(system: System) -> Vec<String> {
 fn crossings(system: System, answered: &[(Ask, Answer)]) -> (Vec<Row>, String) {
     let h = system.small_length();
     let top = value_in(&answered[0].1, h);
-    let row = |label: &str, (ask, answer): &(Ask, Answer), note: String| {
-        let (value, rest) = ask.format(answer);
-        (label.to_string(), value, rest, note)
-    };
+    let row = |label: &str, (ask, answer): &(Ask, Answer), note: &str| ask.row(label, answer, note);
     match top {
         Some((height, spread)) if height > 0.0 => {
             let doubtful = height < 2.0 * spread;
-            let mut near = row("near zero", &answered[2], String::new());
-            if doubtful && answered[2].1 != Answer::Never {
+            let mut near = row("near zero", &answered[2], "");
+            if doubtful && !matches!(answered[2].1, Answer::Never(_)) {
                 near.2 = report::unit_label(&answered[2].0.unit).to_string();
                 near.3 = "may not exist; see below".into();
             }
             let places = if height < 1.0 { 2 } else { 1 };
             let rows = vec![
                 near,
-                row("far zero", &answered[3], String::new()),
+                row("far zero", &answered[3], ""),
                 row(
                     "highest point",
                     &answered[1],
-                    format!("{} {h} above the line of sight", fixed(height, places)),
+                    &format!("{} {h} above the line of sight", fixed(height, places)),
                 ),
             ];
             let note = if doubtful {
@@ -348,29 +345,28 @@ pub fn dope(recipe: &Recipe, distances: &[String]) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         let per = if built.mass_kg.is_some() { 8 } else { 7 };
         let mut groups = Vec::new();
         for block in run.answers.chunks(per) {
             let mut rows = Vec::new();
             let angle = |i: usize, up: &str, down: &str| {
                 let (ask, answer) = &block[i];
-                let (value, rest) = ask.format(answer);
                 let shown = value_in(answer, angle).map_or(0.0, |v| v.0);
                 let way = if shown < 0.0 { down } else { up };
-                let value = value.trim_start_matches('-').to_string();
                 // No figure in the other unit where there is no answer.
                 let beside = value_in(&block[i + 1].1, other).map_or_else(String::new, |v| {
                     format!("{} {other}", fixed(v.0.abs(), report::places(other)))
                 });
-                (way.to_string(), value, rest, beside)
+                let mut row = ask.row(way, answer, &beside);
+                row.1 = row.1.trim_start_matches('-').to_string();
+                row
             };
             rows.push(angle(0, "up", "down"));
             rows.push(angle(2, "right", "left"));
             for (label, i) in [("height", 4), ("velocity", 5), ("energy", 7), ("time", 6)] {
                 if let Some((ask, answer)) = block.get(i) {
-                    let (value, rest) = ask.format(answer);
-                    rows.push((label.to_string(), value, rest, String::new()));
+                    rows.push(ask.row(label, answer, ""));
                 }
             }
             groups.push(rows);
@@ -422,7 +418,7 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<String, String> {
         return Ok(out);
     }
     let mut out = solved(inputs, &first, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         match run.spec.given.get(&Key::Zero) {
             Some(z) if !run.spec.drop_zero_height => {
                 out += &format!("Zeroed at {} ({})\n", z.text, z.source);
@@ -500,12 +496,9 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<String, String> {
         let mut out = format!(
             "mpbr        stays within {half} {unit} of the line of sight out to the MPBR\n"
         );
-        out += &report::table_summary(system, run.spec, run.built, run.solution);
+        out += &report::table_summary(run.spec, run.built, run.solution);
         let a = &run.answers;
-        let row = |label: &str, i: usize, note: &str| {
-            let (value, rest) = a[i].0.format(&a[i].1);
-            (label.to_string(), value, rest, note.to_string())
-        };
+        let row = |label: &str, i: usize, note: &str| a[i].0.row(label, &a[i].1, note);
         let mut rows = vec![
             row("zero at", 0, "set your zero here"),
             row("near zero", 1, ""),
@@ -561,7 +554,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         return Ok(explain(inputs, &plan));
     }
     solved(inputs, &plan, |run| {
-        let mut out = report::table_summary(system, run.spec, run.built, run.solution);
+        let mut out = report::table_summary(run.spec, run.built, run.solution);
         let (mut rows, note) = crossings(system, &run.answers[..4]);
         let muzzle = run
             .solution
@@ -572,19 +565,14 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
             ("transonic (mach 1.2)", 4, 1.2),
             ("subsonic (mach 1.0)", 6, 1.0),
         ] {
-            let (value, rest) = run.answers[i].0.format(&run.answers[i].1);
-            let note = match run.answers[i].1 {
-                // More flight time would not help a bullet that starts slower.
-                Answer::Never if muzzle.mach <= mach => {
-                    format!("starts below it, at mach {}", fixed(muzzle.mach, 2))
-                }
-                Answer::Never => "not within settings.max_time".into(),
-                _ => {
-                    let (t, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
-                    format!("after {t} s")
-                }
-            };
-            rows.push((label.to_string(), value, rest, note));
+            let (ask, answer) = &run.answers[i];
+            let (time, _) = run.answers[i + 1].0.format(&run.answers[i + 1].1);
+            let mut row = ask.row(label, answer, &format!("after {time} s"));
+            // More flight time would not help a bullet that starts slower.
+            if matches!(answer, Answer::Never(_)) && muzzle.mach <= mach {
+                row.3 = format!("starts below it, at mach {}", fixed(muzzle.mach, 2));
+            }
+            rows.push(row);
         }
         out += &aligned(&rows);
         if !note.is_empty() {
@@ -649,8 +637,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_doubtful_fits_fail_the_strict_check() {
-        assert!(fails_check(Status::Inconsistent));
+    fn only_weak_fits_fail_the_strict_check() {
         assert!(fails_check(Status::WeaklyDetermined));
         for good in [Status::Determined, Status::Overdetermined] {
             assert!(!fails_check(good), "{good:?}");

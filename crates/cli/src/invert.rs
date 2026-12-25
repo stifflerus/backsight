@@ -170,39 +170,23 @@ pub fn answer(
         attempt.unknowns[index].guess = Some(held);
         let solution = match attempt.problem().solve() {
             Ok(s) => s,
-            Err(e) => {
-                out.found.push(Found {
-                    label: String::new(),
-                    value: sign * held,
-                    sigma: f64::NAN,
-                    weak: false,
-                });
+            Err(Error::NoSolution(why)) => {
                 out.notes.push(format!(
-                    "{} {} holds with the other inputs as solved, but solving for them together \
-                     failed ({}), so it has no uncertainty",
+                    "near {} {}: no solution found ({})",
                     shown(held),
                     report::unit_label(&ask.unit),
-                    report::error(e)
+                    report::stopped(inputs.system(), &attempt, why)
                 ));
                 continue;
             }
+            Err(e) => return Err(fail(report::error(e))),
         };
         let estimate = solution.estimates()[index];
-        match solution.status() {
-            Status::Underdetermined => {
-                return Err(fail(format!(
-                    "the condition does not fix {}: other unknowns can make up for it",
-                    key.path()
-                )));
-            }
-            Status::Inconsistent => {
-                out.notes.push(format!(
-                    "the solution near {} does not fit the other constraints",
-                    shown(estimate.value)
-                ));
-                continue;
-            }
-            _ => {}
+        if solution.status() == Status::Underdetermined {
+            return Err(fail(format!(
+                "the condition does not fix {}: other unknowns can make up for it",
+                key.path()
+            )));
         }
         let tolerance = (hi - lo).abs().max(held.abs() * 1e-9);
         if out
@@ -233,6 +217,7 @@ pub fn answer(
     let reached: Vec<usize> = (0..SCAN).filter(|&i| gaps[i].is_some()).collect();
     let unit = report::unit_label(&ask.unit);
     let at_text = describe_at(at);
+    let max_time_s = built.problem().shot.max_time_s;
     match (reached.first(), reached.last()) {
         (Some(&first), Some(&last)) => {
             let (mut a, mut b) = (values[first], values[last]);
@@ -243,8 +228,8 @@ pub fn answer(
             let mut note = format!("searched {} from {a} to {b} {unit}", key.path());
             if reached.len() < SCAN {
                 note += &format!(
-                    "; for {} of {SCAN} values tried the bullet does not reach {at_text} \
-                     within settings.max_time",
+                    "; {at_text}: {} for {} of {SCAN} values tried",
+                    report::not_reached(max_time_s),
                     SCAN - reached.len()
                 );
             }
@@ -264,7 +249,8 @@ pub fn answer(
             out.notes.push(note);
         }
         _ => out.notes.push(format!(
-            "for no value of {} does the bullet reach {at_text} within settings.max_time",
+            "{at_text}: {} for any value of {}",
+            report::not_reached(max_time_s),
             key.path()
         )),
     }

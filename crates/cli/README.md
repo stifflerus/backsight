@@ -41,7 +41,7 @@ Options for every command but `presets`:
 | `--units imperial\|metric` | Units for results (default imperial). |
 | `--angle moa\|mil` | Unit for angles to dial: elevation and windage in tables, dope, `zero --move` and solved estimates. Defaults to moa with imperial units and mil with metric, the turrets most shooters use with each; dope and `zero --move` show the other beside it. |
 | `--explain` | For `dope`, `zero`, `mpbr`, `events` and `fit`: print the equivalent `solve` command instead of running. |
-| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: a fit that misses some of the facts or is weakly determined, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
+| `--strict` | Exit with status 3, after printing as usual, if the result fails its own check: an answer too uncertain to rely on, or for `check`, unknowns left free. Without it, those are reported in the output and the exit status is 0. |
 
 Exit status: 0 for a result, 1 for an error, 2 for a mistake in the command line, and 3 under `--strict` for a result that fails its own check.
 
@@ -60,7 +60,7 @@ Options for `table`:
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
 | `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
 
-A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV, and so does the warning that a fit misses some of the facts or is weakly determined.
+A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV, and so does the warning that a fit is weakly determined.
 
 ### Measures and places
 
@@ -93,7 +93,7 @@ backsight solve tikka.toml eldm-140.toml @std --ask "distance yd where energy=10
     distance where energy = 1000 ft-lb: 1 solution
       falling  694 yd  ±10
     distance where energy = 5000 ft-lb: no solutions
-      the energy ran from 2283 ft-lb to 89 ft-lb over the whole flight, 30 s (settings.max_time)
+      the energy ran from 2283 ft-lb to 89 ft-lb in 30 s of flight (settings.max_time)
 ```
 
 A question that cannot be worked out at all is an error, not "no solutions": an energy without `load.mass`, a name that is not a measure or a key, or a value without its unit.
@@ -260,15 +260,24 @@ Free             what would fix it
   head/tailwind  give a wind, use @calm, or observe windage
 ```
 
-When no answer is found, every fact that is not met is listed, with what the bullet did instead in the same quantity:
+When the solver ends anywhere that does not meet the facts, every command stops with the same error and prints no numbers, since they would contradict what was given:
 
 ```
-error: no answer found: the first trajectory tried does not meet
-  "distance 900yd at mach 5" (--observe)
-    mach: from 2.43 down to 0.42, in 30 s of flight (settings.max_time)
-  A longer time limit or different starting values might.
+error: no solution found
+unmet: "time 57.0s+-1s at 600yd" (--observe): time: 0.793 s, not 57.000 s (56.2σ off)
+stopped: no small change fits any better
+hint: try another starting value or longer settings.max_time, or check the facts
 ```
 
-This does not mean that there is no answer. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. If the first trajectory gets to every place but the solver ends up somewhere that does not fit, the message says "the closest fit from this starting point" and lists what that fit misses, including any value given with an uncertainty that it had to move too far. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer.
+It goes to standard error, with exit status 1. Each line stands alone and starts with a label, so a program can pick out what it needs, as `grep '^unmet: '` does:
 
-With more facts than unknowns, a fit that misses some of them is printed as a result, headed `Does not fit`, with the same list. Then either a fact is wrong, or another starting point would fit them all. One wrong fact pulls the fit away from the right ones too, so start with the one furthest off.
+| Label | Meaning |
+|---|---|
+| `error` | Always `no solution found`. |
+| `unmet` | A fact that is not met, where it was given, and what the closest trajectory did instead in the same quantity. One line each, and none if every fact is nearly met but the search could not finish. |
+| `stopped` | Why the search ended: no small change fits any better, a value hit its limit, it was still changing after the most trajectories allowed, or the first trajectory never got to where a fact is. In that last case only the facts it did not get to are listed. |
+| `hint` | What to try. |
+
+This does not mean that there is no solution. The solver improves one trajectory from one [starting point](#starting-values), so it cannot tell facts that are impossible from ones that a longer `settings.max_time`, or another start, would meet. To start an unknown somewhere else, give it a value with a wide uncertainty, such as `--set "rifle.elevation=1deg+-5deg"`. It may take a start close to the answer. One wrong fact pulls the closest trajectory away from the right ones too, so start with the one furthest off.
+
+A place that the solved bullet does not get to is not an error. It is answered `none`, or left out of a table, with `not reached in 30 s of flight (settings.max_time)`.

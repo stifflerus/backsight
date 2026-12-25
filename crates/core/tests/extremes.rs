@@ -139,7 +139,7 @@ fn zeros_out_of_reach_are_errors() {
     let s = load();
     assert_eq!(
         s.zero_elevation(units::yards(100_000.0), 0.0),
-        Err(Error::Unreachable)
+        Err(Error::NoSolution(Stopped::NotReached))
     );
     let mut slow = load();
     slow.muzzle_velocity_mps = units::feet_per_second(50.0);
@@ -344,7 +344,7 @@ fn the_same_observation_twice_shrinks_the_uncertainty_by_root_two() {
 }
 
 #[test]
-fn conflicting_observations_at_one_place_are_inconsistent() {
+fn conflicting_observations_at_one_place_have_no_solution() {
     let at = Event::Distance(units::yards(100.0));
     let obs = [
         Observation::zero(units::yards(100.0)),
@@ -358,8 +358,9 @@ fn conflicting_observations_at_one_place_are_inconsistent() {
     let mut p = Problem::new(zeroed());
     p.observations = &obs;
     p.unknowns = &unknowns;
-    let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Inconsistent);
+    let no_better = Error::NoSolution(Stopped::NoImprovement);
+    assert_eq!(p.solve().err(), Some(no_better));
+    let sol = p.closest().unwrap();
     // The fit splits the difference.
     let v = sol.predict(at, Measure::SpeedMps).unwrap().value;
     close(v, units::feet_per_second(2550.0), 0.5);
@@ -397,7 +398,7 @@ fn predictions_past_the_end_are_not_reached() {
 }
 
 #[test]
-fn tight_data_that_cannot_all_be_true_is_inconsistent_not_unsettled() {
+fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
     // The same speed, to a thousandth of a foot per second, from 10 to 220 yd:
     // no bullet holds its speed like that, so no fit can come close.
     let mut obs = vec![Observation::zero(units::yards(100.0))];
@@ -418,9 +419,9 @@ fn tight_data_that_cannot_all_be_true_is_inconsistent_not_unsettled() {
     let mut p = Problem::new(zeroed());
     p.observations = &obs;
     p.unknowns = &unknowns;
-    let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Inconsistent);
-    // The worst misfit is an end of the run, by far more than INCONSISTENT_SIGMAS.
+    assert!(matches!(p.solve(), Err(Error::NoSolution(_))));
+    let sol = p.closest().unwrap();
+    // The worst misfit is an end of the run, by far more than MISSED_SIGMAS.
     let worst = sol.worst().unwrap();
     assert!(
         matches!(worst.constraint, Constraint::Observation(1 | 22)),

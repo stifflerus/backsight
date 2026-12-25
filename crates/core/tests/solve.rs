@@ -200,10 +200,11 @@ fn u6_low_and_high_arcs() {
     )];
     p.observations = &obs;
     p.arc = Arc::Low;
-    assert_eq!(p.solve().err(), Some(Error::Unreachable));
+    let no_better = Stopped::NoImprovement;
+    assert_eq!(p.solve().err(), Some(Error::NoSolution(no_better)));
     // The closest it got says what is missed, and by how much.
     let closest = p.closest().unwrap();
-    assert_eq!(closest.status(), Status::Inconsistent);
+    assert_eq!(closest.stopped(), Some(no_better));
     let missed = closest.worst().unwrap();
     assert_eq!(missed.constraint, Constraint::Observation(0));
     let height = closest.shot().unwrap().at_distance(1000.0).unwrap();
@@ -313,7 +314,7 @@ fn bc_and_pressure_are_indistinguishable() {
 }
 
 #[test]
-fn bad_observation_is_reported_as_inconsistent() {
+fn a_bad_observation_is_the_worst_of_the_closest_fit() {
     let t = truth::<f64>();
     let mut obs = vec![Observation::zero(units::yards(100.0))];
     for y in [300.0, 500.0, 700.0, 900.0] {
@@ -327,8 +328,8 @@ fn bad_observation_is_reported_as_inconsistent() {
     let mut p = Problem::new(t);
     p.observations = &obs;
     p.unknowns = &unknowns;
-    let sol = p.solve().unwrap();
-    assert_eq!(sol.status(), Status::Inconsistent);
+    assert!(matches!(p.solve(), Err(Error::NoSolution(_))));
+    let sol = p.closest().unwrap();
     assert_eq!(sol.worst().unwrap().constraint, Constraint::Observation(3));
 }
 
@@ -353,7 +354,7 @@ fn weak_data_is_flagged() {
 }
 
 #[test]
-fn failures_are_distinct() {
+fn failures_say_why() {
     let t = truth::<f64>();
     let obs = [drop_at(&t, 500.0)];
     let mut p = Problem::new(wrong());
@@ -362,10 +363,12 @@ fn failures_are_distinct() {
     let bounded = [Unknown::new(Quantity::MuzzleVelocityMps).with_bounds(700.0, 800.0)];
     p.shot = t;
     p.unknowns = &bounded;
-    assert_eq!(
-        p.solve().err(),
-        Some(Error::AtBound(Quantity::MuzzleVelocityMps))
-    );
+    let at_bound = Stopped::AtBound(Quantity::MuzzleVelocityMps);
+    assert_eq!(p.solve().err(), Some(Error::NoSolution(at_bound)));
+    // The closest fit is the bound itself.
+    let closest = p.closest().unwrap();
+    assert_eq!(closest.stopped(), Some(at_bound));
+    assert_eq!(closest.estimates()[0].value, 800.0);
 
     let twice = [
         Unknown::new(Quantity::MuzzleVelocityMps),
@@ -390,7 +393,10 @@ fn failures_are_distinct() {
     let far = [Observation::zero(1e6)];
     p.observations = &far;
     p.unknowns = &bounded[..0];
-    assert_eq!(p.solve().err(), Some(Error::NotReached));
+    let not_reached = Error::NoSolution(Stopped::NotReached);
+    assert_eq!(p.solve().err(), Some(not_reached));
+    assert_eq!(p.closest().err(), Some(not_reached));
+    assert_eq!(p.analyse().err(), Some(not_reached));
 }
 
 #[test]

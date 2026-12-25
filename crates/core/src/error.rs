@@ -9,15 +9,24 @@ pub enum Error {
     InvalidInput(&'static str),
     /// The projectile never got to the requested point within the flight time limit.
     NotReached,
-    /// No launch elevation up to 45° puts the projectile on the zero point; or,
-    /// when solving, the best fit is a dead end that still misses the
-    /// constraints, such as a target beyond maximum range.
-    Unreachable,
-    /// The solver ran out of iterations without settling on an answer.
-    NoConvergence,
-    /// The best fit lies on a bound of this unknown: the data wants a value
-    /// outside the range allowed.
+    /// The search found no solution, for the reason given. That does not prove
+    /// that there is none: it follows one trajectory from one starting point.
+    NoSolution(Stopped),
+}
+
+/// Why a search stopped without a solution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Stopped {
+    /// A trajectory it had to start from never got to where a constraint is.
+    NotReached,
+    /// It settled where no small change fits any better, but a constraint is
+    /// still missed.
+    NoImprovement,
+    /// The fit wants a value of this quantity outside the range allowed.
     AtBound(Quantity),
+    /// It was still changing after this many trajectories, the most allowed.
+    StillChanging(u32),
 }
 
 impl core::fmt::Display for Error {
@@ -25,9 +34,18 @@ impl core::fmt::Display for Error {
         match self {
             Error::InvalidInput(name) => write!(f, "invalid input: {name}"),
             Error::NotReached => f.write_str("projectile does not reach the requested point"),
-            Error::Unreachable => f.write_str("no launch elevation reaches the target"),
-            Error::NoConvergence => f.write_str("solver did not converge"),
-            Error::AtBound(q) => write!(f, "best fit is at a bound of {}", q.name()),
+            Error::NoSolution(why) => write!(f, "no solution found: {why}"),
+        }
+    }
+}
+
+impl core::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Stopped::NotReached => f.write_str("the first trajectory never got there"),
+            Stopped::NoImprovement => f.write_str("no small change fits any better"),
+            Stopped::AtBound(q) => write!(f, "{} hit its limit", q.name()),
+            Stopped::StillChanging(n) => write!(f, "still changing after {n} trajectories"),
         }
     }
 }
