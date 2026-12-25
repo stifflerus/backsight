@@ -175,10 +175,10 @@ fn given(spec: &Spec, q: Quantity) -> Result<Option<Given>, String> {
 /// The solver's event for a point on the trajectory.
 pub fn event(at: At) -> Event<f64> {
     match at {
-        At::DistanceM(d, _) => Event::Distance(d),
-        At::TimeS(t, _) => Event::Time(t),
-        At::Highest => Event::MaxOrdinate,
-        At::Apex => Event::Apex,
+        At::DistanceM(d, _) => Event::distance(d),
+        At::TimeS(t, _) => Event::time(t),
+        At::Highest => Event::max_ordinate(),
+        At::Apex => Event::apex(),
         At::NearZero => Event::near_zero(),
         At::FarZero => Event::far_zero(),
         At::Mach(m) => Event::mach_below(m),
@@ -303,12 +303,6 @@ fn check_observations(spec: &Spec, count: usize) -> Result<(), String> {
             crate::report::describe_at(o.at)
         );
         match o.at {
-            At::DistanceM(d, _) | At::TimeS(d, _) if d < 0.0 => {
-                return Err(format!(
-                    "{} ({}): this is behind the muzzle",
-                    what, o.source
-                ));
-            }
             At::DistanceM(d, _)
                 if d <= 0.0 && matches!(o.observed, Observed::Elevation | Observed::Windage) =>
             {
@@ -387,7 +381,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
             if dropped {
                 continue;
             }
-            observations.push(Observation::new(Event::Distance(d), measure, 0.0));
+            observations.push(Observation::new(Event::distance(d), measure, 0.0));
             labels.push(Label {
                 observed,
                 at: At::DistanceM(d, crate::units::unit_of(&zero.text).unwrap_or("m")),

@@ -22,7 +22,7 @@ fn main() -> Result<(), Error> {
         // Exact data, so the fit lands on the truth; only the uncertainty matters.
         let mut observations = vec![Observation::zero(units::yards(100.0)).with_sigma(1e-6)];
         for &y in yards {
-            let at = Event::Distance(units::yards(y));
+            let at = Event::distance(units::yards(y));
             let drop = truth
                 .fly()?
                 .advance_to(at)?

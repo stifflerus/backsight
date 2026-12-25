@@ -514,12 +514,14 @@ fn what_it_did(system: System, built: &Built, at: Event<f64>) -> Option<String> 
     }
     let time = flight_limit(shot.max_time_s);
     let extent = |m: Measure| shot.fly().and_then(|mut f| f.extent(m)).ok();
+    if at.as_time().is_some() {
+        return Some(format!("time: followed for {time}"));
+    }
     let (measure, target) = match at {
-        Event::Time(_) => return Some(format!("time: followed for {time}")),
-        Event::MaxOrdinate | Event::Apex => {
+        Event::Highest(_) => {
             return Some(format!("height: no highest point, in {time}"));
         }
-        Event::Distance(_) => {
+        _ if at.as_distance().is_some() => {
             // The farthest point, not the last: a headwind can blow a falling
             // bullet back.
             let d = system.distance();
@@ -1035,11 +1037,11 @@ pub fn table(
                 continue;
             }
             if c.mach {
-                let m = s.predict(Event::Distance(d), Measure::Mach)?;
+                let m = s.predict(Event::distance(d), Measure::Mach)?;
                 row.push((m.value, m.sigma));
                 continue;
             }
-            let p = s.predict(Event::Distance(d), c.measure())?;
+            let p = s.predict(Event::distance(d), c.measure())?;
             row.push((
                 to_unit(p.value, &c.unit),
                 to_unit_difference(p.sigma, &c.unit),

@@ -230,6 +230,10 @@ pub enum Measure {
     HeightM,
     /// Distance right of the line of sight.
     WindageM,
+    /// Height above the sight straight up, rather than square to the line of
+    /// sight: the same as [`HeightM`](Self::HeightM) for a level shot. Its
+    /// highest point is the apex.
+    RiseM,
     /// Angle to aim up to hit, as dialled on a sight: positive when the
     /// projectile is below the line of sight.
     ElevationCorrectionRad,
@@ -275,7 +279,7 @@ impl<R: Real> Observation<R> {
 
     /// A zero: the projectile is on the line of sight at `distance_m`.
     pub fn zero(distance_m: R) -> Self {
-        Self::new(Event::Distance(distance_m), Measure::HeightM, R::zero())
+        Self::new(Event::distance(distance_m), Measure::HeightM, R::zero())
     }
 
     /// Sets the 1σ uncertainty.
@@ -291,10 +295,8 @@ impl<R: Real> Observation<R> {
     pub fn default_sigma(&self) -> R {
         let c = R::from_f64;
         match self.measure {
-            Measure::HeightM | Measure::WindageM => match self.at {
-                Event::Distance(d) => {
-                    (d.abs() * c(DEFAULT_POSITION_SIGMA_PER_M)).max(c(MIN_POSITION_SIGMA_M))
-                }
+            Measure::HeightM | Measure::WindageM | Measure::RiseM => match self.at.as_distance() {
+                Some(d) => (d.abs() * c(DEFAULT_POSITION_SIGMA_PER_M)).max(c(MIN_POSITION_SIGMA_M)),
                 _ => c(DEFAULT_POSITION_SIGMA_M),
             },
             Measure::ElevationCorrectionRad | Measure::WindageCorrectionRad => {
@@ -385,10 +387,7 @@ pub(crate) fn lift_event<R: Real, D: Real + From<R>>(
     mass: Option<D>,
 ) -> Result<Event<D>, Error> {
     Ok(match event {
-        Event::Distance(x) => Event::Distance(D::from(x)),
-        Event::Time(x) => Event::Time(D::from(x)),
-        Event::MaxOrdinate => Event::MaxOrdinate,
-        Event::Apex => Event::Apex,
+        Event::Highest(m) => Event::Highest(m),
         Event::Crossing(Measure::EnergyJ, e, d) => {
             let m = mass.ok_or(Error::InvalidInput("mass_kg"))?;
             let e = D::from(e).max(D::zero());
@@ -572,14 +571,16 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut order = [0u8; MAX_OBSERVATIONS];
         let mut count = 0;
         for (i, o) in observations.iter().enumerate() {
-            if let Event::Distance(_) = o.at {
+            if o.at.as_distance().is_some() {
                 order[count] = i as u8;
                 count += 1;
             }
         }
-        let distance = |i: u8| match observations[i as usize].at {
-            Event::Distance(d) => d,
-            _ => R::zero(),
+        let distance = |i: u8| {
+            observations[i as usize]
+                .at
+                .as_distance()
+                .unwrap_or(R::zero())
         };
         // Insertion sort: tiny, stable and needs no allocation.
         for i in 1..count {
@@ -596,7 +597,7 @@ impl<'a, R: Real> Problem<'a, R> {
                 let d = distance(i);
                 let sample = match last {
                     Some((at, s)) if at == d => s,
-                    _ => flight.advance_to(Event::Distance(D::from(d)))?,
+                    _ => flight.advance_to(Event::distance(D::from(d)))?,
                 };
                 last = Some((d, sample));
                 let o = &observations[i as usize];
@@ -605,7 +606,7 @@ impl<'a, R: Real> Problem<'a, R> {
         }
         // Everything else gets a flight of its own.
         for (i, o) in observations.iter().enumerate() {
-            if !matches!(o.at, Event::Distance(_)) {
+            if o.at.as_distance().is_none() {
                 let sample = shot.fly()?.advance_to(lift_event(o.at, mass)?)?;
                 out[i] = measure(&sample, o.measure, mass)?;
             }
@@ -684,6 +685,7 @@ pub(crate) fn measure<D: Real>(
     Ok(match measure {
         Measure::HeightM => s.position_m.y,
         Measure::WindageM => s.position_m.z,
+        Measure::RiseM => s.rise_m,
         Measure::ElevationCorrectionRad => s.elevation_correction_rad().ok_or(muzzle)?,
         Measure::WindageCorrectionRad => s.windage_correction_rad().ok_or(muzzle)?,
         Measure::DistanceM => s.position_m.x,

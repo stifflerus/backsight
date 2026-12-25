@@ -27,7 +27,7 @@ fn truth<R: Real>() -> Shot<'static, R> {
 }
 
 fn drop_at(shot: &Shot<f64>, distance: f64) -> Observation<f64> {
-    let at = Event::Distance(distance);
+    let at = Event::distance(distance);
     let value = shot
         .at_distance(distance)
         .unwrap()
@@ -68,7 +68,7 @@ fn u1_zeroing_matches_forward_model() {
         .at_distance(units::yards(1000.0))
         .unwrap();
     let pred = sol
-        .predict(Event::Distance(units::yards(1000.0)), Measure::HeightM)
+        .predict(Event::distance(units::yards(1000.0)), Measure::HeightM)
         .unwrap();
     close(pred.value, far.position_m.y, 1e-9);
     rel(pred.sigma, 1e-4 * units::yards(1000.0), 0.02);
@@ -125,7 +125,7 @@ fn u4_velocities_at_two_distances() {
     let t = truth::<f64>();
     let speed = |d: f64| {
         Observation::new(
-            Event::Distance(d),
+            Event::distance(d),
             Measure::SpeedMps,
             t.at_distance(d).unwrap().speed_mps(),
         )
@@ -148,7 +148,7 @@ fn u4_velocities_at_two_distances() {
 
 #[test]
 fn u5_chronograph_away_from_the_muzzle() {
-    let obs = [Observation::new(Event::Distance(3.0), Measure::SpeedMps, 820.0).with_sigma(0.5)];
+    let obs = [Observation::new(Event::distance(3.0), Measure::SpeedMps, 820.0).with_sigma(0.5)];
     let unknowns = [Unknown::new(Quantity::MuzzleVelocityMps)];
     let mut p = Problem::new(truth::<f64>());
     p.observations = &obs;
@@ -174,7 +174,7 @@ fn u6_low_and_high_arcs() {
     );
     s.max_time_s = 120.0;
     let obs = [Observation::new(
-        Event::Distance(400.0),
+        Event::distance(400.0),
         Measure::HeightM,
         0.0,
     )];
@@ -194,7 +194,7 @@ fn u6_low_and_high_arcs() {
     }
     // Far beyond what the load can reach.
     let obs = [Observation::new(
-        Event::Distance(1000.0),
+        Event::distance(1000.0),
         Measure::HeightM,
         5000.0,
     )];
@@ -224,7 +224,7 @@ fn u7_crosswind_from_drift() {
     let d = units::yards(600.0);
     let drift = t.at_distance(d).unwrap().windage_correction_rad().unwrap();
     let obs = [Observation::new(
-        Event::Distance(d),
+        Event::distance(d),
         Measure::WindageCorrectionRad,
         drift,
     )];
@@ -266,7 +266,7 @@ fn u10_one_drop_leaves_bc_and_velocity_free() {
     // The observed drop is still known; drop elsewhere is not.
     let at = |y: f64| {
         sol.predict(
-            Event::Distance(units::yards(y)),
+            Event::distance(units::yards(y)),
             Measure::ElevationCorrectionRad,
         )
     };
@@ -382,7 +382,7 @@ fn failures_say_why() {
     assert_eq!(p.solve().err(), Some(Error::InvalidInput("weather")));
 
     let energy = [Observation::new(
-        Event::Distance(100.0),
+        Event::distance(100.0),
         Measure::EnergyJ,
         3000.0,
     )];
@@ -425,7 +425,7 @@ fn weather_and_events() {
         .position_m
         .x;
     let obs = [
-        Observation::new(Event::Distance(800.0), Measure::TimeS, tof).with_sigma(1e-4),
+        Observation::new(Event::distance(800.0), Measure::TimeS, tof).with_sigma(1e-4),
         Observation::new(Event::mach_below(1.0), Measure::DistanceM, subsonic),
     ];
     let unknowns = [Unknown::new(Quantity::TemperatureK).with_guess(280.0)];
@@ -450,7 +450,7 @@ fn single_precision_solves_too() {
         .map(|&y| {
             let o = drop_at(&t64, units::yards(y));
             Observation::new(
-                Event::Distance(units::yards(y) as f32),
+                Event::distance(units::yards(y) as f32),
                 o.measure,
                 o.value as f32,
             )
@@ -470,10 +470,7 @@ fn single_precision_solves_too() {
     let obs: Vec<Observation<f64>> = obs
         .iter()
         .map(|o| Observation {
-            at: Event::Distance(match o.at {
-                Event::Distance(d) => d as f64,
-                _ => unreachable!(),
-            }),
+            at: Event::distance(o.at.as_distance().unwrap() as f64),
             measure: o.measure,
             value: o.value as f64,
             sigma: Some(5e-5),
@@ -756,7 +753,7 @@ fn mach_predictions_carry_an_uncertainty() {
     p.observations = &obs;
     p.unknowns = &unknowns;
     let sol = p.solve().unwrap();
-    let at = Event::Distance(units::yards(1000.0));
+    let at = Event::distance(units::yards(1000.0));
     let mach = sol.predict(at, Measure::Mach).unwrap();
     // The value is the forward model's.
     let forward = sol

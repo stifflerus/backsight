@@ -31,7 +31,7 @@ fn main() -> Result<(), Error> {
     let truth = zeroed.shot()?;
     let mut drops = vec![zero[0]];
     for d in [300.0, 600.0, 1000.0] {
-        let at = Event::Distance(units::yards(d));
+        let at = Event::distance(units::yards(d));
         let value = truth
             .fly()?
             .advance_to(at)?

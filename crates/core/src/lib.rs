@@ -48,12 +48,12 @@
 //! let observations = [
 //!     Observation::zero(units::yards(100.0)),
 //!     Observation::new(
-//!         Event::Distance(units::yards(600.0)),
+//!         Event::distance(units::yards(600.0)),
 //!         Measure::ElevationCorrectionRad,
 //!         units::mil(4.30),
 //!     ),
 //!     Observation::new(
-//!         Event::Distance(units::yards(1000.0)),
+//!         Event::distance(units::yards(1000.0)),
 //!         Measure::ElevationCorrectionRad,
 //!         units::mil(9.25),
 //!     ),
