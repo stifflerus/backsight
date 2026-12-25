@@ -10,7 +10,7 @@ The examples below are run from [`samples/`](samples), using its files.
 
 ## The idea
 
-- **Several files, merged.** Keep the rifle, the load and the day's weather and observations in separate files, and pass the ones you want. A key may be given only once, unless `:=` replaces it.
+- **Several files, merged.** Keep the rifle, the load and the day's weather and observations in separate files, and pass the ones you want. Every fact counts; `:=` replaces one instead.
 - **Anything not given is unknown.** There is no list of unknowns to write. `check` says what the data leaves free; every other command needs nothing free.
 - **Common jobs have their own commands; `solve` does everything.** `dope`, `zero`, `mpbr`, `events` and `fit` are fixed recipes on `solve`. Add `--explain` to any of them to print the `solve` command it stands for, as a starting point for your own.
 - **Values carry units.** `2710fps`, `41F`, `600yd`. A space before the unit is allowed (`2710 fps`) but never needed, so on the command line most values need no quotes. A value with a dimension and no unit is an error, except a ballistic coefficient, which is always published in lb/in² and may be bare.
@@ -309,7 +309,8 @@ So an answer carries the uncertainty of everything given, and a value you give i
 
 ### Merging
 
-- A key given twice is an error that names both places. So is the same quantity given two ways, such as `weather.station_pressure` in one file and `weather.sea_level_pressure` in another.
+- Two facts about one input both count, as two measurements do: `load.velocity = 2700fps +- 20` and `load.velocity = 2600fps +- 20` give 2650 fps. Two exact values that differ can't both be met, which is the unmet failure. So the output of `solve` reads back in beside the files it came from, its values as priors.
+- The model is chosen once: `load.drag`, `settings.step` or `settings.max_time` given twice is an error that names both places. So is the same quantity given two ways, such as `weather.station_pressure` in one file and `weather.sea_level_pressure` in another, or a wind given both by speed and direction and by parts.
 - `:=` replaces instead, including a preset's value or the same quantity written another way, and a note says what it replaced.
 - `drop` forgets a fact so that it becomes unknown. Dropping one part of a wind given by speed and direction keeps the other part.
 - A command's recipe works the same way: its lines come last, and `--explain` prints them. `fit bc` drops `load.bc`; `mpbr` and `zero --move` add a shot.

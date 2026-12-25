@@ -965,11 +965,21 @@ fn unreadable_files_are_named() {
 }
 
 #[test]
-fn the_same_value_twice_is_refused_with_both_places() {
+fn the_same_file_twice_counts_each_fact_twice() {
     let d = dir("twice", &[]);
-    run_in(&d, &["check", "tikka.facts", "tikka.facts"])
-        .fails_with("rifle.sight_height is given twice")
-        .fails_with("tikka.facts:2");
+    let r = run_in(&d, &["check", "tikka.facts", "tikka.facts"]).ok();
+    assert_eq!(
+        r.out
+            .matches("sight height \"1.9in\" (tikka.facts:2")
+            .count(),
+        2,
+        "{}",
+        r.out
+    );
+    // A model given twice is refused, with both places.
+    run_in(&d, &["check", "eldm-140.facts", "eldm-140.facts"])
+        .fails_with("load.drag is given twice")
+        .fails_with("eldm-140.facts:2");
 }
 
 #[test]

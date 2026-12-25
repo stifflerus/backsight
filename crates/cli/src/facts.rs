@@ -274,8 +274,15 @@ mod tests {
                 line: 3
             }
         );
-        let e = spec(&["load.bc = 0.3", "load.bc = 0.31"]).unwrap_err();
+        // Two facts about an input both count; two about the model clash.
+        let s = spec(&["load.bc = 0.3", "load.bc = 0.31"]).unwrap();
+        assert_eq!((s.given.len(), s.more.len()), (1, 1));
+        let e = spec(&["load.drag = G7", "load.drag = G1"]).unwrap_err();
         assert!(e.contains("given twice"), "{e}");
+        let s = spec(&["load.bc = 0.3", "load.bc = 0.31", "load.bc := 0.32"]).unwrap();
+        assert!(s.more.is_empty());
+        let s = spec(&["load.bc = 0.3", "load.bc = 0.31", "drop load.bc"]).unwrap();
+        assert!(s.given.is_empty() && s.more.is_empty());
         let s = spec(&["load.bc = 0.3", "load.bc := 0.31"]).unwrap();
         assert_eq!(s.given[&Key::Bc].text, "0.31");
         let s = spec(&["height at 100yd = 0in", "height at 100yd := 1in"]).unwrap();
