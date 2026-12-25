@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{Atmosphere, Drag, Error, Event, Flight, RangeTable, Real, Sample, Vec3};
+use crate::{
+    Atmosphere, Drag, Error, Event, Flight, Quantity, RangeTable, Real, Sample, Stopped, Vec3,
+};
 
 /// Wind over one stretch of the range. Directions are relative to a shooter
 /// facing the target, and level with the ground.
@@ -117,23 +119,24 @@ impl<'a, R: Real> Shot<'a, R> {
             shot.elevation_rad = elevation;
             match shot.at_distance(distance_m) {
                 Ok(s) => Ok((s.position_m.y - height_m) / distance_m),
-                Err(Error::NotReached) => Err(Error::Unreachable),
+                Err(Error::NotReached) => Err(Error::NoSolution(Stopped::NotReached)),
                 Err(e) => Err(e),
             }
         };
 
+        const TRIES: u32 = 20;
         // Secant method, starting from the flat-fire slope of one.
         let mut elevation = R::zero();
         let mut error = miss(elevation)?;
         let mut slope = c(1.0);
         let mut best = (error.abs(), elevation);
-        for _ in 0..20 {
+        for _ in 0..TRIES {
             if best.0 <= c(R::ANGLE_TOLERANCE) {
                 break;
             }
             let next = elevation - error / slope;
             if next.abs() > c(core::f64::consts::FRAC_PI_4) {
-                return Err(Error::Unreachable);
+                return Err(Error::NoSolution(Stopped::AtBound(Quantity::ElevationRad)));
             }
             let next_error = miss(next)?;
             let change = next - elevation;
@@ -141,7 +144,7 @@ impl<'a, R: Real> Shot<'a, R> {
             if change.abs() > c(1e-5) {
                 slope = (next_error - error) / change;
                 if slope <= c(0.0) {
-                    return Err(Error::Unreachable);
+                    return Err(Error::NoSolution(Stopped::NoImprovement));
                 }
             }
             elevation = next;
@@ -154,7 +157,7 @@ impl<'a, R: Real> Shot<'a, R> {
         if best.0 <= c(1e-6) {
             Ok(best.1)
         } else {
-            Err(Error::NoConvergence)
+            Err(Error::NoSolution(Stopped::StillChanging(TRIES)))
         }
     }
 

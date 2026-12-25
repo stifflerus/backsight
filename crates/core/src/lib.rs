@@ -93,13 +93,13 @@ mod vec3;
 pub use atmosphere::Atmosphere;
 pub use drag::{BallisticCoefficient, BcBand, Drag, DragTable, G1, G7};
 pub use dual::Dual;
-pub use error::Error;
+pub use error::{Error, Stopped};
 pub use flight::{Crossed, Direction, Event, Extent, Flight, RangeTable, Sample};
 pub use problem::{Arc, Measure, Observation, Problem, Quantity, Unknown, Weather};
 pub use real::Real;
 pub use shot::{Shot, WindSegment};
 pub use solve::{
-    Analysis, Constraint, Crossing, Crossings, Estimate, INCONSISTENT_SIGMAS, Prediction, Residual,
+    Analysis, Constraint, Crossing, Crossings, Estimate, MISSED_SIGMAS, Prediction, Residual,
     Solution, Status,
 };
 pub use vec3::Vec3;

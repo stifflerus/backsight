@@ -405,7 +405,7 @@ fn a_misread_observation_is_listed_as_not_met() {
         );
     }
     let d = dir(
-        "inconsistent",
+        "misread",
         &[
             ("rifle.toml", RIFLE),
             ("load.toml", LOAD),
@@ -426,16 +426,14 @@ fn a_misread_observation_is_listed_as_not_met() {
             "load.bc",
         ],
     );
-    assert!(r.ok, "{}", r.err);
+    assert!(!r.ok && r.out.is_empty(), "{}", r.out);
     assert!(
-        r.out
-            .contains("\nDoes not fit: 6 constraints, 3 unknowns\n")
-            && r.out.contains("Check the one furthest off first")
-            && r.out
+        r.err.starts_with("error: no solution found\nunmet: ")
+            && r.err
                 .lines()
                 .any(|l| l.contains("mil +- 0.05 at 700 yd\" (day.toml:")),
         "{}",
-        r.out
+        r.err
     );
 }
 

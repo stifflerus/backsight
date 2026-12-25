@@ -73,10 +73,11 @@ pub struct Solutions {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// A value and its 1σ uncertainty: infinite if the data does not
-    /// determine it, NaN if it has none.
+    /// determine it.
     Value { value: f64, sigma: f64 },
-    /// The point never happens, within `settings.max_time`.
-    Never,
+    /// The point never happens in the flight, followed for this many seconds:
+    /// `settings.max_time`.
+    Never(f64),
     /// Every solution: none, one or several.
     Set(Solutions),
 }
@@ -314,7 +315,10 @@ impl Ask {
                     value: p.value,
                     sigma: p.sigma,
                 }),
-                Err(Error::NotReached) => Ok(Answer::Never),
+                Err(Error::NotReached) => {
+                    let shot = s.shot().map_err(|e| self.error(e))?;
+                    Ok(Answer::Never(shot.max_time_s))
+                }
                 Err(e) => Err(self.error(e)),
             },
             Query::Where(c) => self.crossings(s, o, c),
@@ -378,9 +382,9 @@ impl Ask {
                 format!("ran from {first} to {last}, staying between {min} and {max}")
             };
             out.notes.push(format!(
-                "the {} {range} over the whole flight, {} s (settings.max_time)",
+                "the {} {range} in {}",
                 noun(c.observed),
-                units::plain((e.end_time_s * 10.0).round() / 10.0)
+                report::flight_limit((e.end_time_s * 10.0).round() / 10.0)
             ));
         }
         Ok(Answer::Set(out))
@@ -392,8 +396,6 @@ impl Ask {
             // No unit: the leading gap keeps the ± in its own column.
             let rest = if sigma.is_finite() {
                 format!("  ±{}", fixed(sigma, if sigma < 0.005 { 3 } else { 2 }))
-            } else if sigma.is_nan() {
-                String::new()
             } else {
                 "  not determined".into()
             };
@@ -423,9 +425,7 @@ impl Ask {
         let shown = fixed(to_unit(value, &self.unit), p);
         let unit = report::unit_label(&self.unit);
         let spread = to_unit_difference(sigma, &self.unit);
-        let rest = if sigma.is_nan() {
-            unit.to_string()
-        } else if spread.is_finite() {
+        let rest = if spread.is_finite() {
             // An uncertainty too small for the value's decimals gets one more.
             let q = if spread > 0.0 && fixed(spread, p).trim_matches(['0', '.']).is_empty() {
                 p + 1
@@ -443,10 +443,21 @@ impl Ask {
     /// solutions is shown by [`report::answers`].
     pub fn format(&self, answer: &Answer) -> (String, String) {
         match answer {
-            Answer::Never => ("none".into(), String::new()),
+            Answer::Never(_) => ("none".into(), String::new()),
             Answer::Value { value, sigma } => self.format_value(*value, *sigma),
             Answer::Set(s) => (count(s.found.len()), String::new()),
         }
+    }
+
+    /// An answer as a row of a report. One with no value says why, in place
+    /// of the note.
+    pub fn row(&self, label: &str, answer: &Answer, note: &str) -> report::Row {
+        let (value, rest) = self.format(answer);
+        let note = match answer {
+            Answer::Never(t) => report::not_reached(*t),
+            _ => note.to_string(),
+        };
+        (label.to_string(), value, rest, note)
     }
 }
 

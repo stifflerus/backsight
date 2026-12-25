@@ -239,11 +239,9 @@ fn refusals_name_the_key_and_what_is_allowed() {
 fn a_table_past_reach_keeps_the_rows_reached() {
     let range = ["--range", "0..8000yd", "--step", "2000yd"];
     let r = std_run("table-reach", "table", &range).ok();
-    r.line("4000", "±").line("6000", "±").line(
-        "Not reached within settings.max_time (30 s)",
-        "8000 yd and beyond",
-    );
-    assert!(!r.out.lines().any(|l| l.starts_with("8000")), "{}", r.out);
+    let note = "8000 yd and beyond: not reached in 30 s of flight (settings.max_time)";
+    r.line("4000", "±").line("6000", "±").line(note, "");
+    assert!(r.out.matches("8000").count() == 1, "{}", r.out);
     // CSV has the same rows and stops after the same one, with the note kept
     // out of it.
     let r = std_run("table-reach", "table", &[&range[..], &["--csv"]].concat()).ok();
@@ -258,12 +256,7 @@ fn a_table_past_reach_keeps_the_rows_reached() {
     );
     let last = r.out.lines().last().unwrap();
     assert!(last.contains("536"), "{last}");
-    assert!(
-        r.err
-            .contains("Not reached within settings.max_time (30 s): 8000 yd and beyond"),
-        "{}",
-        r.err
-    );
+    assert_eq!(r.err, format!("note: {note}\n"));
 }
 
 #[test]
@@ -274,16 +267,12 @@ fn a_csv_table_warns_like_the_text_table() {
         assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
         r.err
     };
-    // Each warning is the one the text table prints, kept out of the CSV.
-    for (extra, warning) in [
-        (["--set", "rifle.elevation=2mil"], "Does not fit"),
-        (["--set", "rifle.zero=5000yd"], "Weakly determined"),
-    ] {
-        std_run("csv-warn", "table", &extra).ok().line(warning, "");
-        let err = csv(&extra);
-        assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
-    }
-    assert!(csv(&["--set", "rifle.elevation=2mil"]).contains("rifle.zero = \"100yd\""));
+    // The warning is the one the text table prints, kept out of the CSV.
+    let weak = ["--set", "rifle.zero=5000yd"];
+    let warning = "Weakly determined";
+    std_run("csv-warn", "table", &weak).ok().line(warning, "");
+    let err = csv(&weak);
+    assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
     // Nothing to say about a sound fit.
     assert_eq!(csv(&[]), "");
 }
@@ -542,7 +531,10 @@ fn dope_beyond_reach_has_no_figure_in_the_other_unit() {
             .lines()
             .find(|l| l.trim_start().starts_with(way))
             .unwrap();
-        assert!(line.trim_end().ends_with("none"), "{line}");
+        assert!(
+            line.contains(" none ") && line.contains("not reached"),
+            "{line}"
+        );
         // Imperial dials moa, with mil beside it.
         assert!(!line.contains("mil"), "{line}");
     }
@@ -582,7 +574,7 @@ fn a_set_of_what_a_command_frees_is_freed_not_a_clash() {
     let r = std_run(
         "freed-zero",
         "zero",
-        &["--set", "rifle.elevation=2mil", "--move", "200yd"],
+        &["--set", "rifle.elevation=1.2mil", "--move", "200yd"],
     )
     .ok();
     r.line("Moved to 200 yd", "dial");
@@ -682,7 +674,11 @@ fn questions_about_places_never_reached_answer_none() {
     ] {
         let r = std_run("never", "solve", &["--ask", ask]).ok();
         let line = r.out.lines().last().unwrap();
-        assert!(line.trim_end().ends_with("none"), "{ask}: {line}");
+        let (_, why) = line.split_once(" none ").expect(line);
+        assert_eq!(
+            why.trim(),
+            "not reached in 30 s of flight (settings.max_time)"
+        );
     }
 }
 
@@ -738,8 +734,8 @@ fn energy_needs_a_mass() {
 
 #[test]
 fn facts_not_met_are_listed_with_what_the_bullet_did() {
-    let first = "no answer found: the first trajectory tried does not meet";
-    let hint = "A longer time limit or different starting values might.";
+    let first = "stopped: the first trajectory never got there\n";
+    let hint = "hint: try another starting value or longer settings.max_time";
     let limit = "in 30 s of flight (settings.max_time)";
     // Each kind of fact is answered in its own quantity.
     std_run(
@@ -748,7 +744,8 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
         &["--observe", "distance 900yd at mach 5"],
     )
     .fails_with(first)
-    .fails_with("\n  \"distance 900yd at mach 5\" (--observe)\n    mach: from 2.43 down to 0.4")
+    .fails_with("error: no solution found\nunmet: ")
+    .fails_with("\nunmet: \"distance 900yd at mach 5\" (--observe): mach: from 2.43 down to 0.4")
     .fails_with(limit)
     .fails_with(hint);
     // Nothing here needs a zero.
@@ -762,7 +759,7 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
             "distance 600yd at rising to 20ft",
         ],
     )
-    .fails_with("\n  \"distance 600yd at rising to 20ft\" (--observe)\n    height: highest ");
+    .fails_with("\nunmet: \"distance 600yd at rising to 20ft\" (--observe): height: highest ");
     // As the hint says, another start can find it: about 0.9 degrees.
     std_run(
         "unmet-rise",
@@ -793,10 +790,10 @@ fn facts_not_met_are_listed_with_what_the_bullet_did() {
             "velocity 2000fps at 300yd",
         ],
     )
-    .fails_with("\n  rifle.zero = \"10000yd\" (--set)\n    distance: farthest 60")
-    .fails_with("\n  \"height -5yd at 40s\" (--observe)\n    time: followed for 30 s")
+    .fails_with("\nunmet: rifle.zero = \"10000yd\" (--set): distance: farthest 60")
+    .fails_with("\nunmet: \"height -5yd at 40s\" (--observe): time: followed for 30 s")
     .fails_with(
-        "\n  \"time 1s at energy=9000ft-lb\" (--observe)\n    energy: from 2283 ft-lb down",
+        "\nunmet: \"time 1s at energy=9000ft-lb\" (--observe): energy: from 2283 ft-lb down",
     );
     assert_eq!(r.err.matches("rifle.zero").count(), 1, "{}", r.err);
     assert!(!r.err.contains("300yd"), "{}", r.err);
@@ -844,10 +841,11 @@ fn a_dead_end_lists_every_fact_the_closest_fit_misses() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("no answer found: the closest fit from this starting point does not meet")
-    .fails_with("\n  rifle.zero = \"100yd\" (tikka.toml:4)\n    height: ")
-    .fails_with("\n  \"elevation -5mil at 600yd\" (--observe)\n    elevation: ")
-    .fails_with("\n  muzzle velocity \"2710fps+-15\" (eldm-140.toml:6)\n    muzzle velocity: ");
+    .fails_with("error: no solution found\n")
+    .fails_with("\nstopped: no small change fits any better\n")
+    .fails_with("\nunmet: rifle.zero = \"100yd\" (tikka.toml:4): height: ")
+    .fails_with("\nunmet: \"elevation -5mil at 600yd\" (--observe): elevation: ")
+    .fails_with("\nunmet: muzzle velocity \"2710fps+-15\" (eldm-140.toml:6): muzzle velocity: ");
 }
 
 #[test]
@@ -868,7 +866,7 @@ fn malformed_observations_are_refused() {
         "fit bc",
         &["--observe", "elevation -5mil at 600yd"],
     )
-    .fails_with("no answer found: the closest fit");
+    .fails_with("no solution found");
 }
 
 #[test]
@@ -900,17 +898,10 @@ fn conflicting_observations_are_all_listed() {
             "elevation 5mil+-0.05 at 600yd",
         ],
     )
-    .ok();
-    r.line("Does not fit", "5 constraints, 4 unknowns")
-        .line("the closest fit from this starting point does not meet", "")
-        .line("\"elevation 3.9mil+-0.05 at 600yd\" (--observe)", "")
-        .line("\"elevation 5mil+-0.05 at 600yd\" (--observe)", "")
-        .line(
-            "Different starting values might, or a fact may be wrong.",
-            "",
-        );
+    .fails_with("\nunmet: \"elevation 3.9mil+-0.05 at 600yd\" (--observe): elevation: ")
+    .fails_with("\nunmet: \"elevation 5mil+-0.05 at 600yd\" (--observe): elevation: ");
     // Halfway between the two, 0.55 mil from each: 11σ.
-    assert_eq!(r.out.matches("(11.0σ off)").count(), 2, "{}", r.out);
+    assert_eq!(r.err.matches("(11.0σ off)").count(), 2, "{}", r.err);
 }
 
 #[test]
@@ -931,11 +922,9 @@ fn a_lobbed_shot_fits_only_from_a_steep_start() {
         "time 57.0s+-1s at 600yd",
     ];
     std_run("lobbed", "solve", &facts)
-        .ok()
-        .line("Does not fit", "3 constraints, 2 unknowns")
-        .line("\"time 57.0s+-1s at 600yd\" (--observe)", "")
-        .line("time: ", "not 57.000 s")
-        .line("Different starting values might", "");
+        .fails_with("\nunmet: \"time 57.0s+-1s at 600yd\" (--observe): time: ")
+        .fails_with(", not 57.000 s (")
+        .fails_with("hint: try another starting value");
     let steep = [&facts[..], &["--set", "rifle.elevation=87.2deg+-1deg"]].concat();
     std_run("lobbed", "solve", &steep)
         .ok()
@@ -1183,17 +1172,16 @@ fn strict_exits_3_when_the_result_fails_its_own_check() {
             String::from_utf8_lossy(&o.stdout).into_owned(),
         )
     };
-    // An elevation that misses the zero does not fit it: printed either way,
-    // but only --strict says so in the exit status.
-    let wrong = ["@std", "--set", "rifle.elevation=2mil"];
-    let (plain, out) = code("strict", "solve", &wrong);
+    // A weak answer is printed either way, but only --strict says so in the
+    // exit status.
+    let weak = ["@std", "--set", "rifle.zero=5000yd"];
+    let (plain, out) = code("strict", "solve", &weak);
     assert_eq!(plain, Some(0));
-    assert!(out.starts_with("Does not fit"), "{out}");
-    let (strict, out) = code("strict", "solve", &[&wrong[..], &["--strict"]].concat());
-    assert_eq!(strict, Some(3));
-    assert!(out.starts_with("Does not fit"), "{out}");
+    assert!(out.contains("Weakly determined"), "{out}");
+    let (strict, again) = code("strict", "solve", &[&weak[..], &["--strict"]].concat());
+    assert_eq!((strict, again), (Some(3), out));
     // Recipes too.
-    let dope = [&wrong[..], &["--at", "300yd", "--strict"]].concat();
+    let dope = [&weak[..], &["--at", "300yd", "--strict"]].concat();
     assert_eq!(code("strict", "dope", &dope).0, Some(3));
     // A good fit passes.
     assert_eq!(code("strict", "solve", &["@std", "--strict"]).0, Some(0));
@@ -1298,16 +1286,43 @@ fn dropping_a_key_that_is_not_there_changes_nothing_but_says_so() {
 }
 
 #[test]
-fn giving_elevation_as_well_as_a_zero_may_not_fit() {
-    std_run("elev-zero", "solve", &["--set", "rifle.elevation=2mil"])
-        .ok()
-        .line("Does not fit", "3 constraints, 2 unknowns")
-        .line("rifle.zero = \"100yd\" (tikka.toml:4)", "")
-        .line("height: ", "not 0.0 in");
+fn a_fit_that_misses_the_facts_is_the_same_error_everywhere() {
+    // An elevation that misses the zero.
+    let wrong = ["--set", "rifle.elevation=2mil"];
+    let commands: &[(&str, &[&str])] = &[
+        ("solve", &[]),
+        ("table", &[]),
+        ("table", &["--csv"]),
+        ("dope", &["--at", "300yd"]),
+        ("events", &[]),
+        ("zero", &[]),
+        ("solve", &["--strict"]),
+    ];
+    for (command, extra) in commands {
+        let r = std_run("elev-zero", command, &[&wrong[..], extra].concat());
+        // One labelled line each, for programs, and nothing on stdout.
+        let labels: Vec<&str> = r
+            .err
+            .lines()
+            .map(|l| l.split(": ").next().unwrap())
+            .collect();
+        assert_eq!(labels, ["error", "unmet", "stopped", "hint"], "{}", r.err);
+        assert_eq!(r.out, "", "{command}");
+        r.fails_with("unmet: rifle.zero = \"100yd\" (tikka.toml:4): height: 2.8 in, not 0.0 in");
+    }
+}
+
+#[test]
+fn a_limit_hit_is_named_even_when_every_fact_is_nearly_met() {
+    let facts = ["--observe", "velocity 2705fps+-1 at 600yd"];
+    let r = std_run("at-limit", "fit bc", &facts)
+        .fails_with("no solution found\nstopped: BC hit its limit, ");
+    assert!(!r.err.contains("unmet"), "{}", r.err);
 }
 
 /// Prose is laid out a fact to a line, so the commands below, on the sample
-/// files, fit an 80-column terminal without relying on its wrapping.
+/// files, fit an 80-column terminal without relying on its wrapping. A fact
+/// not met is kept on one line however long it is, for programs to read.
 #[test]
 fn prose_fits_in_eighty_columns() {
     let d = dir("width", &[]);
@@ -1384,7 +1399,8 @@ fn prose_fits_in_eighty_columns() {
     ];
     for args in cases {
         let r = run_in(&d, args);
-        for line in r.out.lines().chain(r.err.lines()) {
+        let lines = r.out.lines().chain(r.err.lines());
+        for line in lines.filter(|l| !l.starts_with("unmet: ")) {
             assert!(
                 line.chars().count() <= 80,
                 "{args:?} prints a line of {}:\n{line}",

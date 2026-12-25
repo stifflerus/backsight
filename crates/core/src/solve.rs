@@ -6,20 +6,12 @@ use crate::linalg::{MAX_ROWS, Matrix, Square, svd};
 use crate::problem::{Arc, MAX_OBSERVATIONS, MAX_UNKNOWNS, Storage, Values, lift_event, measure};
 use crate::{
     Direction, Dual, Error, Event, Extent, Measure, Observation, Problem, Quantity, Real, Shot,
+    Stopped,
 };
 
-/// A fitted constraint more than this many σ from its observed or prior value
-/// makes a problem [inconsistent](Status::Inconsistent).
-pub const INCONSISTENT_SIGMAS: f64 = 5.0;
-
-/// When the search runs out of steps with a constraint still missing by more
-/// than this many times [`INCONSISTENT_SIGMAS`], and the last step gained
-/// less than [`STALLED`] of the cost, the data contradicts itself: the fit
-/// is reported as inconsistent rather than unsettled.
-const HOPELESS: f64 = 100.0;
-
-/// A step that lowers the cost by less than this fraction has stalled.
-const STALLED: f64 = 0.01;
+/// A fit that leaves a constraint more than this many σ from its observed or
+/// prior value misses it, and is not a solution.
+pub const MISSED_SIGMAS: f64 = 5.0;
 
 /// An unknown takes part in a direction when its share of it is above this.
 const PART: f64 = 0.1;
@@ -33,7 +25,7 @@ pub enum Status {
     /// As many independent constraints as unknowns; they fit exactly.
     Determined,
     /// More constraints than unknowns; the solution is a weighted least-squares
-    /// fit, and every constraint fits within [`INCONSISTENT_SIGMAS`].
+    /// fit, and every constraint fits within [`MISSED_SIGMAS`].
     Overdetermined,
     /// Solved, but at least one unknown is too uncertain to rely on: see
     /// [`Estimate::weak`].
@@ -44,14 +36,6 @@ pub enum Status {
     /// range. The values are one solution among many, the one nearest the
     /// starting point.
     Underdetermined,
-    /// The best fit found from the starting point misses a constraint by more
-    /// than [`INCONSISTENT_SIGMAS`]: see [`Solution::residuals`]. The data may
-    /// contradict itself, or another starting point may lead to a better fit.
-    ///
-    /// [`Problem::solve`] gives this only with more constraints than unknowns.
-    /// With fewer, a misfit is a dead end and it fails with
-    /// [`Error::Unreachable`]; then [`Problem::closest`] gives this status.
-    Inconsistent,
 }
 
 /// A solved unknown.
@@ -128,13 +112,14 @@ pub struct Crossings {
     pub complete: bool,
 }
 
-/// The result of [`Problem::solve`].
+/// The result of [`Problem::solve`] or [`Problem::closest`].
 #[derive(Clone, Debug)]
 pub struct Solution<'a, R> {
     problem: Problem<'a, R>,
     values: Values<R>,
     storage: Storage<R>,
     status: Status,
+    stopped: Option<Stopped>,
     estimates: [Estimate<R>; MAX_UNKNOWNS],
     residuals: [Residual<R>; MAX_ROWS],
     residual_count: usize,
@@ -216,32 +201,25 @@ impl<'a, R: Real> Problem<'a, R> {
     /// Finds the values of the unknowns that best fit the observations and
     /// priors, and says how well they are determined.
     ///
-    /// Fails with [`Error::AtBound`] if the best fit lies on a bound,
-    /// [`Error::Unreachable`] if the best fit is a dead end that meets no
-    /// constraint, [`Error::NotReached`] if the starting point does not reach
-    /// an observation, and [`Error::NoConvergence`] if the search runs out of
-    /// steps. A search that runs out of steps while a constraint still misses
-    /// by hundreds of σ, and barely improving, has nothing left to settle: it
-    /// ends [`Status::Inconsistent`] at the best fit found, so the misfits can
-    /// be seen.
+    /// Fails with [`Error::NoSolution`] if the search stops anywhere else than
+    /// at a fit that meets every constraint within [`MISSED_SIGMAS`];
+    /// [`closest`](Self::closest) then says where it got to.
     pub fn solve(&self) -> Result<Solution<'a, R>, Error> {
-        self.search(false)
+        let fit = self.closest()?;
+        match fit.stopped {
+            None => Ok(fit),
+            Some(why) => Err(Error::NoSolution(why)),
+        }
     }
 
-    /// Where [`solve`](Self::solve) got to when it fails with
-    /// [`Error::Unreachable`]: the best fit found from the starting point, as
-    /// a solution with [`Status::Inconsistent`], so that
-    /// [`Solution::residuals`] can say which constraints it misses and by how
-    /// much. In every other case this is the same as `solve`.
+    /// The closest fit the search found, solution or not:
+    /// [`Solution::stopped`] tells which. [`Solution::residuals`] then says
+    /// which constraints it misses and by how much.
     ///
     /// It says nothing about whether another starting point would do better.
+    /// Fails with [`Stopped::NotReached`] if the starting point does not reach
+    /// an observation, so that there is no fit at all.
     pub fn closest(&self) -> Result<Solution<'a, R>, Error> {
-        self.search(true)
-    }
-
-    /// Solves. `dead_end` says whether a best fit that meets no constraint is
-    /// a solution, with [`Status::Inconsistent`], or an error.
-    fn search(&self, dead_end: bool) -> Result<Solution<'a, R>, Error> {
         let Start {
             base,
             mut fit,
@@ -254,7 +232,7 @@ impl<'a, R: Real> Problem<'a, R> {
         let zero = R::zero();
         let n = self.unknowns.len();
 
-        self.linearize(&base, &mut fit)?;
+        self.linearize_start(&base, &mut fit)?;
         let mut evaluations = 1;
         let mut scale = [zero; MAX_UNKNOWNS];
         update_scale(&fit.jac, rows, n, &mut scale);
@@ -262,10 +240,7 @@ impl<'a, R: Real> Problem<'a, R> {
         let mut lambda = zero;
         let mut cost = fit.cost(rows);
         let mut trial = [zero; MAX_ROWS];
-        // Set when the steps run out; `gain` is the fraction of the cost the
-        // last accepted step took off.
         let mut exhausted = false;
-        let mut gain = c(1.0);
 
         let dec = loop {
             let dec = decompose(&fit.jac, rows, n, &scale, &span);
@@ -319,7 +294,6 @@ impl<'a, R: Real> Problem<'a, R> {
                     Err(_) => false,
                 };
                 if better {
-                    gain = (cost - sum_squares(&trial[..rows])) / cost;
                     if evaluations >= MAX_EVALUATIONS {
                         // No evaluation left to linearize at the new point:
                         // finish at the last one, which `dec` describes.
@@ -367,10 +341,12 @@ impl<'a, R: Real> Problem<'a, R> {
                 }
             }
         }
+        let mut stopped = exhausted.then_some(Stopped::StillChanging(MAX_EVALUATIONS));
         for (k, u) in self.unknowns.iter().enumerate() {
             let push = free_step[k] * unit(scale[k]); // in σ, roughly
             if (fit.x[k] <= lo[k] && push < -tolerance) || (fit.x[k] >= hi[k] && push > tolerance) {
-                return Err(Error::AtBound(u.quantity));
+                stopped = Some(Stopped::AtBound(u.quantity));
+                break;
             }
         }
 
@@ -379,6 +355,7 @@ impl<'a, R: Real> Problem<'a, R> {
             values: base,
             storage: Storage::new(),
             status: Status::Determined,
+            stopped,
             estimates: [Estimate {
                 quantity: Quantity::MuzzleVelocityMps,
                 value: zero,
@@ -448,27 +425,14 @@ impl<'a, R: Real> Problem<'a, R> {
                 i += 1;
             }
         }
-        let inconsistent = solution
+        let missed = solution
             .worst()
-            .is_some_and(|w| w.normalized().abs() > c(INCONSISTENT_SIGMAS));
-
-        if exhausted {
-            let hopeless = solution
-                .worst()
-                .is_some_and(|w| w.normalized().abs() > c(HOPELESS * INCONSISTENT_SIGMAS));
-            if !(inconsistent && hopeless && gain < c(STALLED)) {
-                return Err(Error::NoConvergence);
-            }
+            .is_some_and(|w| w.normalized().abs() > c(MISSED_SIGMAS));
+        if missed && stopped.is_none() {
+            solution.stopped = Some(Stopped::NoImprovement);
         }
 
-        solution.status = if inconsistent {
-            // With no more constraints than unknowns, consistent data always
-            // fits exactly: missing is a dead end, not a contradiction.
-            if rows <= n && !dead_end {
-                return Err(Error::Unreachable);
-            }
-            Status::Inconsistent
-        } else if solution.rank < n {
+        solution.status = if solution.rank < n {
             Status::Underdetermined
         } else if any_weak {
             Status::WeaklyDetermined
@@ -555,7 +519,7 @@ impl<'a, R: Real> Problem<'a, R> {
             rows,
             ..
         } = self.start()?;
-        self.linearize(&base, &mut fit)?;
+        self.linearize_start(&base, &mut fit)?;
         let n = self.unknowns.len();
         let mut scale = [R::zero(); MAX_UNKNOWNS];
         update_scale(&fit.jac, rows, n, &mut scale);
@@ -566,6 +530,15 @@ impl<'a, R: Real> Problem<'a, R> {
             constraints: rows,
             rank,
             free,
+        })
+    }
+
+    /// [`linearize`](Self::linearize) at the starting point, where a
+    /// constraint out of reach ends the search before it begins.
+    fn linearize_start(&self, base: &Values<R>, fit: &mut Fit<R>) -> Result<(), Error> {
+        self.linearize(base, fit).map_err(|e| match e {
+            Error::NotReached => Error::NoSolution(Stopped::NotReached),
+            e => e,
         })
     }
 
@@ -737,7 +710,13 @@ fn decompose<R: Real>(
 }
 
 impl<'a, R: Real> Solution<'a, R> {
-    /// How well the data determines the unknowns.
+    /// Why this is not a solution, or `None` if it is one. Never set in what
+    /// [`Problem::solve`] gives.
+    pub fn stopped(&self) -> Option<Stopped> {
+        self.stopped
+    }
+
+    /// How well the data determines the unknowns, whether or not they fit it.
     pub fn status(&self) -> Status {
         self.status
     }
