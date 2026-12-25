@@ -132,6 +132,7 @@ fn entry_given(
 ) -> Given {
     Given {
         fact: Fact {
+            shot: 0,
             subject,
             value,
             sigma: sigma.unwrap_or(default),
@@ -584,7 +585,7 @@ impl Built {
     /// The unknown quantities, in the order the solver lists them.
     pub fn unknowns(&self) -> Vec<Quantity> {
         let (unknowns, n) = self.problem().unknowns();
-        unknowns[..n].to_vec()
+        unknowns[..n].iter().map(|u| u.quantity).collect()
     }
 
     /// Whether `q` is unknown with no fact about it or a function of it.

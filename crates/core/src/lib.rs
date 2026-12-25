@@ -92,7 +92,7 @@ pub use drag::{BallisticCoefficient, BcBand, Drag, DragTable, G1, G7};
 pub use dual::Dual;
 pub use error::{Error, Stopped};
 pub use flight::{Crossed, Direction, Event, Extent, Flight, RangeTable, Sample};
-pub use problem::{Arc, Derived, Fact, Measure, Problem, Quantity, Subject, Weather};
+pub use problem::{Arc, Derived, Fact, Measure, Problem, Quantity, Subject, Unknown, Weather};
 pub use real::Real;
 pub use shot::{Shot, WindSegment};
 pub use solve::{
