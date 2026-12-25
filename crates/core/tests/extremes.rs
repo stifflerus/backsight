@@ -130,7 +130,7 @@ fn a_very_long_zero_lobs_the_bullet() {
         d,
         1e-3,
     );
-    let top = event_at(&s, Event::MaxOrdinate).unwrap().position_m.x;
+    let top = event_at(&s, Event::max_ordinate()).unwrap().position_m.x;
     assert!((units::yards(2800.0)..units::yards(3200.0)).contains(&top));
 }
 
@@ -159,10 +159,11 @@ fn a_negative_zero_distance_is_behind_the_muzzle() {
         s.zero_elevation(units::yards(-100.0), 0.0),
         Err(Error::InvalidInput(_))
     ));
+    // A time before the shot is a place like any other, one never reached.
     s.elevation_rad = 0.001;
     assert!(matches!(
-        event_at(&s, Event::Time(-1.0)),
-        Err(Error::InvalidInput(_))
+        event_at(&s, Event::time(-1.0)),
+        Err(Error::NotReached)
     ));
 }
 
@@ -186,7 +187,7 @@ fn a_sight_on_the_bore_line_starts_on_the_line_of_sight() {
     let mut s = load();
     s.sight_height_m = 0.0;
     s.elevation_rad = s.zero_elevation(units::yards(100.0), 0.0).unwrap();
-    let top = event_at(&s, Event::MaxOrdinate).unwrap();
+    let top = event_at(&s, Event::max_ordinate()).unwrap();
     close(top.position_m.x, units::yards(50.0), units::yards(1.0));
     assert!(top.position_m.y > 0.0);
 }
@@ -211,7 +212,7 @@ fn mach_events_never_reached_or_reached_at_once() {
 #[test]
 fn heights_above_the_top_or_below_the_muzzle_are_not_reached_rising() {
     let s = zeroed();
-    let top = event_at(&s, Event::MaxOrdinate).unwrap().position_m.y;
+    let top = event_at(&s, Event::max_ordinate()).unwrap().position_m.y;
     assert_eq!(
         event_at(&s, Event::rising_to(top + 0.01)),
         Err(Error::NotReached)
@@ -232,7 +233,7 @@ fn heights_above_the_top_or_below_the_muzzle_are_not_reached_rising() {
 #[test]
 fn a_time_beyond_the_flight_limit_is_not_reached() {
     let s = zeroed();
-    assert_eq!(event_at(&s, Event::Time(1e6)), Err(Error::NotReached));
+    assert_eq!(event_at(&s, Event::time(1e6)), Err(Error::NotReached));
     let mut short = zeroed();
     short.max_time_s = 0.05;
     assert_eq!(
@@ -297,7 +298,7 @@ fn very_tight_data_gives_a_correspondingly_tight_answer() {
         let obs = [
             Observation::zero(units::yards(100.0)),
             Observation::new(
-                Event::Distance(units::yards(100.0)),
+                Event::distance(units::yards(100.0)),
                 Measure::SpeedMps,
                 v100,
             )
@@ -324,7 +325,7 @@ fn the_same_observation_twice_shrinks_the_uncertainty_by_root_two() {
     let truth = zeroed();
     let v100 = truth.at_distance(units::yards(100.0)).unwrap().speed_mps();
     let speed = Observation::new(
-        Event::Distance(units::yards(100.0)),
+        Event::distance(units::yards(100.0)),
         Measure::SpeedMps,
         v100,
     )
@@ -345,7 +346,7 @@ fn the_same_observation_twice_shrinks_the_uncertainty_by_root_two() {
 
 #[test]
 fn conflicting_observations_at_one_place_have_no_solution() {
-    let at = Event::Distance(units::yards(100.0));
+    let at = Event::distance(units::yards(100.0));
     let obs = [
         Observation::zero(units::yards(100.0)),
         Observation::new(at, Measure::SpeedMps, units::feet_per_second(2600.0)).with_sigma(0.3),
@@ -386,9 +387,9 @@ fn predictions_past_the_end_are_not_reached() {
     p.unknowns = &unknowns;
     let sol = p.solve().unwrap();
     for event in [
-        Event::Distance(1e9),
+        Event::distance(1e9),
         Event::mach_below(0.01),
-        Event::Time(1e6),
+        Event::time(1e6),
     ] {
         assert_eq!(
             sol.predict(event, Measure::SpeedMps).err(),
@@ -405,7 +406,7 @@ fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
     for i in 1..=22 {
         obs.push(
             Observation::new(
-                Event::Distance(units::yards(10.0 * i as f64)),
+                Event::distance(units::yards(10.0 * i as f64)),
                 Measure::SpeedMps,
                 units::feet_per_second(2600.0),
             )
@@ -431,7 +432,7 @@ fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
     assert!(worst.normalized().abs() > 1e4, "{}", worst.normalized());
     // The fitted velocity matches the middle of the run, near 2600 fps there.
     let mid = sol
-        .predict(Event::Distance(units::yards(115.0)), Measure::SpeedMps)
+        .predict(Event::distance(units::yards(115.0)), Measure::SpeedMps)
         .unwrap()
         .value;
     close(
@@ -472,7 +473,7 @@ fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
     let prior = [
         Observation::zero(units::yards(5000.0)).with_sigma(units::inches(18.0)),
         Observation::new(
-            Event::Distance(0.0),
+            Event::distance(0.0),
             Measure::SpeedMps,
             load().muzzle_velocity_mps,
         )
@@ -489,12 +490,12 @@ fn observations_at_the_muzzle_fix_sight_height_and_velocity() {
     let obs = [
         Observation::zero(units::yards(100.0)),
         Observation::new(
-            Event::Distance(0.0),
+            Event::distance(0.0),
             Measure::HeightM,
             -truth.sight_height_m,
         ),
         Observation::new(
-            Event::Distance(0.0),
+            Event::distance(0.0),
             Measure::SpeedMps,
             units::feet_per_second(2700.0),
         ),
@@ -522,8 +523,8 @@ fn bc_and_velocity_from_a_time_and_a_speed_downrange() {
     let p = truth.at_distance(at).unwrap();
     let obs = [
         Observation::zero(units::yards(100.0)),
-        Observation::new(Event::Distance(at), Measure::TimeS, p.time_s),
-        Observation::new(Event::Distance(at), Measure::SpeedMps, p.speed_mps()),
+        Observation::new(Event::distance(at), Measure::TimeS, p.time_s),
+        Observation::new(Event::distance(at), Measure::SpeedMps, p.speed_mps()),
     ];
     let unknowns = [
         Unknown::new(Quantity::ElevationRad),
@@ -556,7 +557,7 @@ fn temperature_from_a_long_range_drop() {
         .elevation_correction_rad()
         .unwrap();
     let obs = [Observation::new(
-        Event::Distance(at),
+        Event::distance(at),
         Measure::ElevationCorrectionRad,
         drop,
     )];

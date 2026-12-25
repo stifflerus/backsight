@@ -87,7 +87,7 @@ impl<'a, R: Real> Shot<'a, R> {
 
     /// The projectile at a distance along the line of sight.
     pub fn at_distance(&self, distance_m: R) -> Result<Sample<R>, Error> {
-        self.fly()?.advance_to(Event::Distance(distance_m))
+        self.fly()?.advance_to(Event::distance(distance_m))
     }
 
     /// The projectile at each distance from `start_m` to `end_m`, every `step_m`.

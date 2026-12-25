@@ -559,7 +559,7 @@ pub fn events(recipe: &Recipe) -> Result<String, String> {
         let muzzle = run
             .solution
             .shot()
-            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::Time(0.0)))
+            .and_then(|s| s.fly()?.advance_to(backsight_core::Event::time(0.0)))
             .map_err(report::error)?;
         for (label, i, mach) in [
             ("transonic (mach 1.2)", 4, 1.2),

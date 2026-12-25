@@ -421,6 +421,9 @@ impl At {
                         text.trim()
                     ));
                 }
+                if v.si < 0.0 {
+                    return Err(format!("\"{}\": this is behind the muzzle", text.trim()));
+                }
                 let unit = units::unit_of(&t).unwrap_or("m");
                 match dim {
                     Dim::Length => At::DistanceM(v.si, unit),

@@ -25,11 +25,11 @@ fn vacuum_matches_parabola() {
     s.elevation_rad = 0.5;
     let (vx, vy, g) = (300.0 * 0.5_f64.cos(), 300.0 * 0.5_f64.sin(), s.gravity_mps2);
     let mut f = s.fly().unwrap();
-    let p = f.advance_to(Event::Distance(1000.0)).unwrap();
+    let p = f.advance_to(Event::distance(1000.0)).unwrap();
     let t = 1000.0 / vx;
     close(p.time_s, t, 1e-9);
     close(p.position_m.y, vy * t - g * t * t / 2.0, 1e-8);
-    let top = f.advance_to(Event::Apex).unwrap();
+    let top = f.advance_to(Event::apex()).unwrap();
     close(top.time_s, vy / g, 1e-9);
     close(top.position_m.y, vy * vy / (2.0 * g), 1e-8);
     let end = f.advance_to(Event::far_zero()).unwrap();
@@ -93,7 +93,7 @@ fn zero_is_on_the_line_of_sight() {
     close(s.at_distance(200.0).unwrap().position_m.y, 0.0, 1e-9);
     let mut f = s.fly().unwrap();
     let near = f.advance_to(Event::near_zero()).unwrap();
-    let top = f.advance_to(Event::MaxOrdinate).unwrap();
+    let top = f.advance_to(Event::max_ordinate()).unwrap();
     let far = f.advance_to(Event::far_zero()).unwrap();
     assert!(near.position_m.x < top.position_m.x && top.position_m.x < 200.0);
     close(far.position_m.x, 200.0, 1e-5);
@@ -105,7 +105,7 @@ fn zero_is_on_the_line_of_sight() {
 fn rising_and_falling_to_a_height_bracket_the_top() {
     let mut s = rifle::<f64>();
     s.elevation_rad = s.zero_elevation(200.0, 0.0).unwrap();
-    let top = s.fly().unwrap().advance_to(Event::MaxOrdinate).unwrap();
+    let top = s.fly().unwrap().advance_to(Event::max_ordinate()).unwrap();
     let half = top.position_m.y * 0.5;
     let mut f = s.fly().unwrap();
     let up = f.advance_to(Event::rising_to(half)).unwrap();
@@ -318,4 +318,46 @@ fn extent_covers_the_whole_flight() {
     let h = s.fly().unwrap().extent(Measure::HeightM).unwrap();
     close(h.first, -0.05, 1e-12);
     assert!(h.max > 0.0 && h.last < -100.0);
+}
+
+#[test]
+fn every_place_is_a_crossing_or_a_highest_point() {
+    let mut s = rifle::<f64>();
+    s.elevation_rad = 0.002;
+    // A distance is where the distance measure rises through it.
+    assert_eq!(
+        Event::distance(300.0),
+        Event::Crossing(Measure::DistanceM, 300.0, Direction::Rising)
+    );
+    let a = s.fly().unwrap().advance_to(Event::distance(300.0)).unwrap();
+    let b = s
+        .fly()
+        .unwrap()
+        .advance_to(Event::Crossing(
+            Measure::DistanceM,
+            300.0,
+            Direction::Rising,
+        ))
+        .unwrap();
+    assert_eq!(a, b);
+    // With a direction, being there counts: the muzzle is at 0 m and 0 s.
+    let muzzle = s.fly().unwrap().advance_to(Event::distance(0.0)).unwrap();
+    assert_eq!(muzzle.time_s, 0.0);
+    assert_eq!(
+        s.fly().unwrap().advance_to(Event::time(0.0)).unwrap(),
+        muzzle
+    );
+    // The highest point of the height is the max ordinate; a level shot's
+    // apex is the same place.
+    let top = s.fly().unwrap().advance_to(Event::max_ordinate()).unwrap();
+    let apex = s.fly().unwrap().advance_to(Event::apex()).unwrap();
+    close(top.position_m.x, apex.position_m.x, 1e-9);
+    close(top.rise_m, top.position_m.y, 1e-12);
+    // Only positions have a highest point.
+    assert!(matches!(
+        s.fly()
+            .unwrap()
+            .advance_to(Event::Highest(Measure::SpeedMps)),
+        Err(Error::InvalidInput(_))
+    ));
 }

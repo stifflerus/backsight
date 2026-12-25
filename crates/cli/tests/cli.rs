@@ -501,7 +501,7 @@ fn zero_crossings_match_the_core_library() {
     s.elevation_rad = s.zero_elevation(units::yards(200.0), 0.0).unwrap();
     let mut f = s.fly().unwrap();
     let near = f.advance_to(Event::near_zero()).unwrap();
-    let top = f.advance_to(Event::MaxOrdinate).unwrap();
+    let top = f.advance_to(Event::max_ordinate()).unwrap();
     let far = f.advance_to(Event::far_zero()).unwrap();
     let mm = |m: f64| m * 1000.0;
     let near_mm = number_after(&r.out, "distance at the near zero");
@@ -546,7 +546,7 @@ fn mpbr_keeps_the_bullet_in_the_zone() {
     // Zeroed where it says, the bullet peaks 4 in up and is 4 in down at the MPBR.
     let mut s = truth();
     s.elevation_rad = s.zero_elevation(units::yards(zero_yd), 0.0).unwrap();
-    let top = s.fly().unwrap().advance_to(Event::MaxOrdinate).unwrap();
+    let top = s.fly().unwrap().advance_to(Event::max_ordinate()).unwrap();
     let low = s.at_distance(units::yards(mpbr_yd)).unwrap();
     // The zero is rounded to 1 yd, which moves the peak by about 0.05 in.
     assert!((top.position_m.y - units::inches(4.0)).abs() < units::inches(0.1));
