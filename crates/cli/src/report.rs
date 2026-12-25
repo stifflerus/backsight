@@ -328,18 +328,8 @@ fn free_line(count: usize, involved: usize) -> String {
     format!("Free         {count}{combination}: an answer that depends on it fails")
 }
 
-fn notes(out: &mut String, spec: &Spec, built: &Built) {
-    for n in spec.notes.iter().chain(&built.notes) {
-        let _ = writeln!(out, "{n}");
-    }
-    if !spec.notes.is_empty() || !built.notes.is_empty() {
-        out.push('\n');
-    }
-}
-
 pub fn check(system: System, spec: &Spec, built: &Built, a: &Analysis) -> String {
     let mut out = String::new();
-    notes(&mut out, spec, built);
     let mut first = true;
     let mut given = |text: String| {
         let _ = writeln!(
@@ -362,10 +352,7 @@ pub fn check(system: System, spec: &Spec, built: &Built, a: &Analysis) -> String
         let prior = if g.default_sigma {
             let (unit, places) = system.unit(g.quantity);
             let sigma = fixed(to_unit_difference(g.fact.sigma, unit), places + 1);
-            format!(
-                ", a prior, +- {sigma}{} by default",
-                crate::lines::plain_unit(unit)
-            )
+            format!(", +- {sigma}{} by default", crate::lines::plain_unit(unit))
         } else if g.fact.sigma > 0.0 {
             ", a prior".to_owned()
         } else {

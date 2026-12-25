@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reading problem files and presets, and merging them with the command line.
+//! Reading fact files and presets, and merging them with the command line.
 //!
-//! Every file adds facts. A fact given twice across files is an error; one
-//! given with `--set` replaces what the files say; `--free` removes one, so
-//! that it becomes an unknown. Observations are lists, and files add to them.
+//! Every file, preset and `--fact` adds fact lines, in order (see
+//! [`crate::facts`]). A key given twice is an error; `:=` replaces what was
+//! said before, and `drop` removes it, so that it becomes an unknown.
 use crate::units::{self, Dim, Value};
 use backsight_core::Direction;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
-use toml::Spanned;
 
 /// Where a fact came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +17,7 @@ pub enum Source {
         line: usize,
     },
     Preset(&'static str),
-    Set,
-    /// A command-line option or a command's recipe, such as `--observe` or `mpbr`.
+    /// A command-line option or a command's recipe, such as `--fact` or `mpbr`.
     Flag(String),
 }
 
@@ -29,7 +26,6 @@ impl fmt::Display for Source {
         match self {
             Source::File { path, line } => write!(f, "{path}:{line}"),
             Source::Preset(name) => write!(f, "@{name}"),
-            Source::Set => f.write_str("--set"),
             Source::Flag(name) => f.write_str(name),
         }
     }
@@ -134,20 +130,6 @@ impl Key {
             Key::WindFrom => Kind::Direction,
             Key::MaxTime => Kind::Number(Dim::Time),
         }
-    }
-
-    /// A value for it, as written: for examples in hints.
-    pub fn sample(self) -> &'static str {
-        match self.kind() {
-            Kind::Number(dim) => dim.sample(),
-            Kind::Drag => "G7",
-            Kind::Direction => "3 o'clock",
-        }
-    }
-
-    /// Whether the solver can find it: only those can be `--free`.
-    pub fn solvable(self) -> bool {
-        !matches!(self, Key::Drag | Key::Step | Key::MaxTime)
     }
 
     /// Whether an uncertainty is meaningful on it.
@@ -458,8 +440,8 @@ impl ShotIn {
     pub fn parse(text: &str, source: Source) -> Result<ShotIn, String> {
         let usage = || {
             format!(
-                "--shot \"{text}\": write a shot as NAME changes KEY [KEY...], like \
-                 \"moved changes rifle.elevation\""
+                "\"shot {text}\": write a shot as shot NAME changes KEY [KEY...], like \
+                 \"shot moved changes rifle.elevation\""
             )
         };
         let mut words = text.split_whitespace();
@@ -471,7 +453,7 @@ impl ShotIn {
         for path in words {
             let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
             if changes.contains(&key) {
-                return Err(format!("--shot \"{text}\": {path} is named twice"));
+                return Err(format!("\"shot {text}\": {path} is named twice"));
             }
             changes.push(key);
         }
@@ -516,84 +498,6 @@ pub struct Spec {
     pub asks: Vec<(String, Source)>,
 }
 
-type V = Option<Spanned<toml::Value>>;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileIn {
-    rifle: Option<RifleIn>,
-    load: Option<LoadIn>,
-    shot: Option<ShotTable>,
-    weather: Option<WeatherIn>,
-    wind: Option<WindIn>,
-    settings: Option<SettingsIn>,
-    observe: Option<Vec<ObserveIn>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RifleIn {
-    sight_height: V,
-    elevation: V,
-    azimuth: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LoadIn {
-    drag: V,
-    bc: V,
-    velocity: V,
-    mass: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShotTable {
-    look_angle: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WeatherIn {
-    temperature: V,
-    station_pressure: V,
-    sea_level_pressure: V,
-    altitude: V,
-    humidity: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WindIn {
-    speed: V,
-    from: V,
-    from_right: V,
-    head: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingsIn {
-    step: V,
-    max_time: V,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ObserveIn {
-    at: Spanned<toml::Value>,
-    elevation: V,
-    windage: V,
-    height: V,
-    right: V,
-    velocity: V,
-    time: V,
-    energy: V,
-    distance: V,
-    mach: V,
-}
-
 /// A built-in preset: name, what it means, and its contents.
 pub struct Preset {
     pub name: &'static str,
@@ -622,31 +526,31 @@ pub static PRESETS: &[Preset] = &[
     Preset {
         name: "level",
         about: "a level shot: look angle 0",
-        text: "[shot]\nlook_angle = \"0 deg +-0\"\n",
+        text: "shot.look_angle = 0deg +-0\n",
         includes: &[],
     },
     Preset {
         name: "calm",
         about: "no wind",
-        text: "[wind]\nfrom_right = \"0 mph +-0\"\nhead = \"0 mph +-0\"\n",
+        text: "wind.from_right = 0mph +-0\nwind.head = 0mph +-0\n",
         includes: &[],
     },
     Preset {
         name: "icao",
         about: "ICAO standard atmosphere at sea level; most G7 BCs refer to it",
-        text: "[weather]\ntemperature = \"15 C +-0\"\nstation_pressure = \"1013.25 hPa +-0\"\nhumidity = \"0 % +-0\"\n",
+        text: "weather.temperature = 15C +-0\nweather.station_pressure = 1013.25hPa +-0\nweather.humidity = 0% +-0\n",
         includes: &[],
     },
     Preset {
         name: "metro",
         about: "Army Standard Metro; many G1 BCs refer to it",
-        text: "[weather]\ntemperature = \"59 F +-0\"\nstation_pressure = \"29.53 inHg +-0\"\nhumidity = \"78 % +-0\"\n",
+        text: "weather.temperature = 59F +-0\nweather.station_pressure = 29.53inHg +-0\nweather.humidity = 78% +-0\n",
         includes: &[],
     },
     Preset {
         name: "stp",
         about: "IUPAC standard temperature and pressure, not a shooting one; no humidity",
-        text: "[weather]\ntemperature = \"0 C +-0\"\nstation_pressure = \"100 kPa +-0\"\n",
+        text: "weather.temperature = 0C +-0\nweather.station_pressure = 100kPa +-0\n",
         includes: &[],
     },
     Preset {
@@ -656,21 +560,6 @@ pub static PRESETS: &[Preset] = &[
         includes: &["level", "calm", "icao"],
     },
 ];
-
-fn line_of(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].matches('\n').count() + 1
-}
-
-/// The text of a value, which should be a string; a bare number is passed on
-/// so that the unit check can explain what is missing.
-fn value_text(v: &toml::Value) -> Option<String> {
-    match v {
-        toml::Value::String(s) => Some(s.clone()),
-        toml::Value::Integer(i) => Some(i.to_string()),
-        toml::Value::Float(f) => Some(f.to_string()),
-        _ => None,
-    }
-}
 
 /// Parses the text for a key.
 pub fn parse_value(key: Key, text: &str) -> Result<Parsed, String> {
@@ -695,128 +584,6 @@ pub fn parse_value(key: Key, text: &str) -> Result<Parsed, String> {
     Ok(parsed)
 }
 
-/// What one file or preset says.
-#[derive(Debug)]
-struct Contents {
-    entries: Vec<Entry>,
-    observations: Vec<ObservationIn>,
-}
-
-fn read_contents(
-    text: &str,
-    origin: &dyn Fn(usize) -> Source,
-    name: &str,
-) -> Result<Contents, String> {
-    let file: FileIn = toml::from_str(text).map_err(|e| format!("{name}: {e}"))?;
-    let mut raw: Vec<(Key, &Spanned<toml::Value>)> = Vec::new();
-    macro_rules! add {
-        ($key:expr, $v:expr) => {
-            if let Some(v) = &$v {
-                raw.push(($key, v));
-            }
-        };
-    }
-    if let Some(r) = &file.rifle {
-        add!(Key::SightHeight, r.sight_height);
-        add!(Key::Elevation, r.elevation);
-        add!(Key::Azimuth, r.azimuth);
-    }
-    if let Some(l) = &file.load {
-        add!(Key::Drag, l.drag);
-        add!(Key::Bc, l.bc);
-        add!(Key::Velocity, l.velocity);
-        add!(Key::Mass, l.mass);
-    }
-    if let Some(s) = &file.shot {
-        add!(Key::LookAngle, s.look_angle);
-    }
-    if let Some(w) = &file.weather {
-        add!(Key::Temperature, w.temperature);
-        add!(Key::StationPressure, w.station_pressure);
-        add!(Key::SeaLevelPressure, w.sea_level_pressure);
-        add!(Key::Altitude, w.altitude);
-        add!(Key::Humidity, w.humidity);
-    }
-    if let Some(w) = &file.wind {
-        add!(Key::WindSpeed, w.speed);
-        add!(Key::WindFrom, w.from);
-        add!(Key::WindFromRight, w.from_right);
-        add!(Key::WindHead, w.head);
-    }
-    if let Some(s) = &file.settings {
-        add!(Key::Step, s.step);
-        add!(Key::MaxTime, s.max_time);
-    }
-
-    let at_line = |v: &Spanned<toml::Value>| origin(line_of(text, v.span().start));
-    let mut entries = Vec::new();
-    for (key, v) in raw {
-        let source = at_line(v);
-        let text = value_text(v.get_ref()).ok_or_else(|| {
-            format!(
-                "{source}: {} should be a string like \"{}\"",
-                key.path(),
-                key.sample()
-            )
-        })?;
-        let value =
-            parse_value(key, &text).map_err(|e| format!("{source}: {}: {e}", key.path()))?;
-        entries.push(Entry {
-            key,
-            text,
-            value,
-            source,
-        });
-    }
-
-    let mut observations = Vec::new();
-    for block in file.observe.iter().flatten() {
-        let source = at_line(&block.at);
-        let at_text = value_text(block.at.get_ref())
-            .ok_or_else(|| format!("{source}: observe.at should be a string like \"600yd\""))?;
-        let at = At::parse(&at_text).map_err(|e| format!("{source}: observe.at: {e}"))?;
-        let measures = [
-            (Observed::Elevation, &block.elevation),
-            (Observed::Windage, &block.windage),
-            (Observed::Height, &block.height),
-            (Observed::Right, &block.right),
-            (Observed::Velocity, &block.velocity),
-            (Observed::Time, &block.time),
-            (Observed::Energy, &block.energy),
-            (Observed::Distance, &block.distance),
-            (Observed::Mach, &block.mach),
-        ];
-        let before = observations.len();
-        for (observed, v) in measures {
-            if let Some(v) = v {
-                let source = at_line(v);
-                let what = format!("observe.{}", observed.name());
-                let text = value_text(v.get_ref())
-                    .ok_or_else(|| format!("{source}: {what} should be a string"))?;
-                let value = units::parse(&text, observed.dim())
-                    .map_err(|e| format!("{source}: {what}: {e}"))?;
-                check_observation(observed, at).map_err(|e| format!("{source}: {e}"))?;
-                observations.push(ObservationIn {
-                    at,
-                    observed,
-                    value,
-                    text: format!("{} {} at {}", observed.name(), text.trim(), at_text.trim()),
-                    source,
-                    shot: 0,
-                    shot_name: String::new(),
-                });
-            }
-        }
-        if observations.len() == before {
-            return Err(format!("{source}: this observation block observes nothing"));
-        }
-    }
-    Ok(Contents {
-        entries,
-        observations,
-    })
-}
-
 /// Refuses an observation that says nothing, such as the distance at a distance.
 fn check_observation(observed: Observed, at: At) -> Result<(), String> {
     match (observed, at) {
@@ -832,41 +599,6 @@ fn check_observation(observed: Observed, at: At) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
-}
-
-/// Reads an observation from the command line: `"height 4 in at highest"`,
-/// `"elevation 3.9 mil +- 0.1 at 600 yd"`.
-pub fn parse_observation(text: &str, source: Source) -> Result<ObservationIn, String> {
-    let usage = || {
-        format!(
-            "\"{text}\": write an observation as MEASURE VALUE at WHERE, like \
-             \"elevation 3.9mil at 600yd\""
-        )
-    };
-    let (what, at) = split_at_word(text).ok_or_else(usage)?;
-    let (name, value) = what
-        .trim()
-        .split_once(char::is_whitespace)
-        .ok_or_else(usage)?;
-    let observed = Observed::from_name(name).ok_or_else(|| {
-        let names: Vec<_> = OBSERVED.iter().map(|o| o.name()).collect();
-        format!(
-            "\"{text}\": unknown measure \"{name}\"; the measures are {}",
-            names.join(", ")
-        )
-    })?;
-    let value = units::parse(value, observed.dim()).map_err(|e| format!("\"{text}\": {e}"))?;
-    let at = At::parse(at)?;
-    check_observation(observed, at).map_err(|e| format!("\"{text}\": {e}"))?;
-    Ok(ObservationIn {
-        at,
-        observed,
-        value,
-        text: text.trim().to_string(),
-        source,
-        shot: 0,
-        shot_name: String::new(),
-    })
 }
 
 /// An observation from its parts, as a fact line gives them: the measure,
@@ -898,11 +630,6 @@ pub fn observation(
         shot: 0,
         shot_name: String::new(),
     })
-}
-
-/// Whether a file holds fact lines rather than TOML.
-fn is_facts_file(name: &str) -> bool {
-    !name.starts_with('@') && !name.to_ascii_lowercase().ends_with(".toml")
 }
 
 /// Adds a fact about a key. Two facts about one key, or the same thing
@@ -970,6 +697,10 @@ fn keys_of(spec: &mut Spec, path: &str) -> Result<Vec<Key>, String> {
             if matches!(key, Key::WindFromRight | Key::WindHead) {
                 split_polar_wind(&mut spec.given)?;
             }
+            // Neither half of a wind by speed and direction stands alone.
+            if matches!(key, Key::WindSpeed | Key::WindFrom) {
+                return keys_of(spec, "wind");
+            }
             std::iter::once(key)
                 .chain(rivals(key).iter().copied())
                 .collect()
@@ -1015,38 +746,6 @@ fn name_shots(spec: &mut Spec) -> Result<(), String> {
             })?;
     }
     Ok(())
-}
-
-/// Reads a problem file, or a preset if `name` starts with `@`.
-fn read(name: &str) -> Result<Contents, String> {
-    if let Some(preset) = name.strip_prefix('@') {
-        let p = PRESETS
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(preset))
-            .ok_or_else(|| {
-                let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
-                format!(
-                    "unknown preset @{preset}\n  the presets are {}",
-                    names.join(", ")
-                )
-            })?;
-        let name = p.name;
-        return read_contents(
-            &p.contents(),
-            &move |_| Source::Preset(name),
-            &format!("@{name}"),
-        );
-    }
-    let text = std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
-    let path = name.to_string();
-    read_contents(
-        &text,
-        &move |line| Source::File {
-            path: path.clone(),
-            line,
-        },
-        name,
-    )
 }
 
 /// Keys that describe the same thing in another way.
@@ -1110,190 +809,39 @@ fn describe(e: &Entry) -> String {
     format!("{} = \"{}\" ({})", e.key.path(), e.text, e.source)
 }
 
-/// What the command line asks for, besides the files.
-#[derive(Clone, Debug, Default)]
-pub struct Changes {
-    pub set: Vec<String>,
-    pub free: Vec<String>,
-    /// The entries of `free` that a command added, not the user. A command
-    /// frees what it finds, so a `--set` of the same key is a value to free
-    /// like one from a file, not a clash.
-    pub freed_by_command: Vec<String>,
-    pub drop: Vec<String>,
-    /// Observations, each with what gave it: `--observe` or a command.
-    pub observe: Vec<(String, String)>,
-    /// Shots after the first, each with what gave it: `--shot` or a
-    /// command.
-    pub shots: Vec<(String, String)>,
-    /// Fact lines, each with what gave it: `--fact` or a command.
-    pub facts: Vec<(String, String)>,
-}
-
-/// Reads every source and applies the command line.
-pub fn gather(names: &[String], changes: &Changes) -> Result<Spec, String> {
-    let Changes {
-        set,
-        free,
-        freed_by_command,
-        drop,
-        observe,
-        shots,
-        facts,
-    } = changes;
+/// Reads every file and preset, then the command's lines: each a fact
+/// line and what gave it, such as `--fact` or a command's name.
+pub fn gather(names: &[String], lines: &[(String, String)]) -> Result<Spec, String> {
     let mut spec = Spec::default();
     for name in names {
-        if is_facts_file(name) {
-            let text = std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
-            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            for (i, line) in text.lines().enumerate() {
-                let source = Source::File {
-                    path: name.clone(),
-                    line: i + 1,
-                };
-                crate::facts::apply(&mut spec, line, source)?;
+        if let Some(preset) = name.strip_prefix('@') {
+            let p = PRESETS
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(preset))
+                .ok_or_else(|| {
+                    let names: Vec<_> = PRESETS.iter().map(|p| format!("@{}", p.name)).collect();
+                    format!(
+                        "unknown preset @{preset}\n  the presets are {}",
+                        names.join(", ")
+                    )
+                })?;
+            for line in p.contents().lines() {
+                crate::facts::apply(&mut spec, line, Source::Preset(p.name))?;
             }
             continue;
         }
-        let contents = read(name)?;
-        for entry in contents.entries {
-            add(&mut spec, entry)?;
+        let text = std::fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        for (i, line) in text.lines().enumerate() {
+            let source = Source::File {
+                path: name.clone(),
+                line: i + 1,
+            };
+            crate::facts::apply(&mut spec, line, source)?;
         }
-        spec.observations.extend(contents.observations);
     }
-    for (text, from) in facts {
+    for (text, from) in lines {
         crate::facts::apply(&mut spec, text, Source::Flag(from.clone()))?;
-    }
-
-    let mut overridden = Vec::new();
-    for item in set {
-        let (path, text) = item.split_once('=').ok_or_else(|| {
-            format!("--set {item}: write it as key=value, like load.bc=0.3lb/in2")
-        })?;
-        let path = path.trim();
-        let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
-        if overridden.contains(&key) {
-            return Err(format!("--set gives {path} twice"));
-        }
-        overridden.push(key);
-        let value = parse_value(key, text).map_err(|e| format!("--set {path}: {e}"))?;
-        if matches!(key, Key::WindFromRight | Key::WindHead) {
-            split_polar_wind(&mut spec.given)?;
-        }
-        for k in std::iter::once(key).chain(rivals(key).iter().copied()) {
-            if let Some(old) = spec.given.remove(&k) {
-                spec.notes.push(format!(
-                    "overridden  {} (was {})",
-                    path_and_value(key, text),
-                    describe(&old)
-                ));
-            }
-        }
-        spec.given.insert(
-            key,
-            Entry {
-                key,
-                text: text.trim().to_string(),
-                value,
-                source: Source::Set,
-            },
-        );
-    }
-
-    let mut freed = Vec::new();
-    for path in free {
-        let path = path.trim();
-        let keys: Vec<Key> = match path {
-            "wind" => vec![
-                Key::WindSpeed,
-                Key::WindFrom,
-                Key::WindFromRight,
-                Key::WindHead,
-            ],
-            // Every part of the weather the solver can find; not the altitude,
-            // which only places a sea-level pressure.
-            "weather" => vec![
-                Key::Temperature,
-                Key::StationPressure,
-                Key::SeaLevelPressure,
-                Key::Humidity,
-            ],
-            "weather.pressure" => vec![Key::StationPressure, Key::SeaLevelPressure],
-            _ => {
-                let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
-                if !key.solvable() {
-                    return Err(format!(
-                        "--free {path}: this is not something the solver can find"
-                    ));
-                }
-                if matches!(key, Key::WindSpeed | Key::WindFrom) {
-                    return Err(format!(
-                        "--free {path}: free wind.from_right, wind.head, or all of wind"
-                    ));
-                }
-                if matches!(key, Key::WindFromRight | Key::WindHead) {
-                    split_polar_wind(&mut spec.given)?;
-                }
-                std::iter::once(key)
-                    .chain(rivals(key).iter().copied())
-                    .collect()
-            }
-        };
-        if !freed_by_command.iter().any(|f| f.trim() == path)
-            && keys.iter().any(|k| overridden.contains(k))
-        {
-            return Err(format!("{path} is both --set and --free"));
-        }
-        freed.extend(keys.iter().copied());
-        let mut removed = false;
-        for k in keys {
-            if let Some(old) = spec.given.remove(&k) {
-                spec.notes
-                    .push(format!("freed       {path} (was {})", describe(&old)));
-                removed = true;
-            }
-        }
-        if !removed {
-            spec.notes.push(format!(
-                "note        {path} was not given, so it is already unknown"
-            ));
-        }
-    }
-
-    for path in drop {
-        let path = path.trim();
-        let key = Key::from_path(path).ok_or_else(|| unknown_key(path))?;
-        if overridden.contains(&key) {
-            return Err(format!("{path} is both --set and --drop"));
-        }
-        if freed.contains(&key) {
-            return Err(format!("{path} is both --free and --drop"));
-        }
-        match spec.given.remove(&key) {
-            Some(old) => spec
-                .notes
-                .push(format!("dropped     {path} (was {})", describe(&old))),
-            None => spec.notes.push(format!(
-                "note        {path} was not given, so there is nothing to drop"
-            )),
-        }
-    }
-
-    for (text, from) in shots {
-        let shot = ShotIn::parse(text, Source::Flag(from.clone()))?;
-        if spec.shots.iter().any(|s| s.name == shot.name) {
-            return Err(format!("--shot: there are two shots named {}", shot.name));
-        }
-        spec.shots.push(shot);
-    }
-
-    for (text, from) in observe {
-        let (name, rest) = split_shot(text);
-        let shot = spec.shot_index(name, text)?;
-        let mut o = parse_observation(rest, Source::Flag(from.clone()))?;
-        o.shot = shot;
-        o.shot_name = name.unwrap_or_default().to_string();
-        o.text = text.trim().to_string();
-        spec.observations.push(o);
     }
     name_shots(&mut spec)?;
     Ok(spec)
@@ -1306,8 +854,8 @@ impl Spec {
         match self.shots.iter().position(|s| s.name == name) {
             Some(i) => Ok(i + 1),
             None => Err(format!(
-                "\"{}\": there is no shot named {name}; name one with --shot \
-                 \"{name} changes KEY\"",
+                "\"{}\": there is no shot named {name}; declare one with \
+                 \"shot {name} changes KEY\"",
                 text.trim()
             )),
         }
@@ -1325,7 +873,7 @@ pub fn split_at_word(text: &str) -> Option<(&str, &str)> {
 }
 
 /// Lists the keys a table at a time, one table to a line.
-fn unknown_key(path: &str) -> String {
+pub fn unknown_key(path: &str) -> String {
     let mut tables: Vec<(&str, Vec<&str>)> = Vec::new();
     for k in KEYS {
         let (table, name) = k.path().split_once('.').unwrap_or(("", k.path()));
@@ -1345,52 +893,13 @@ fn unknown_key(path: &str) -> String {
 mod tests {
     use super::*;
 
-    fn contents(text: &str) -> Result<Contents, String> {
-        read_contents(
-            text,
-            &|line| Source::File {
-                path: "t.toml".into(),
-                line,
-            },
-            "t.toml",
-        )
-    }
-
-    #[test]
-    fn reads_values_with_lines() {
-        let c = contents("[load]\ndrag = \"G7\"\nbc = 0.315\n\n[[observe]]\nat = \"600 yd\"\nelevation = \"3.9 mil +- 0.1\"\n").unwrap();
-        assert_eq!(c.entries.len(), 2);
-        assert_eq!(
-            c.entries[1].source,
-            Source::File {
-                path: "t.toml".into(),
-                line: 3
-            }
-        );
-        assert_eq!(c.observations.len(), 1);
-        assert!(
-            matches!(c.observations[0].at, At::DistanceM(d, "yd") if (d - 548.64).abs() < 1e-9)
-        );
-    }
-
-    #[test]
-    fn rejects_mistakes() {
-        assert!(
-            contents("[load]\nvelocity = 2710\n")
-                .unwrap_err()
-                .contains("t.toml:2")
-        );
-        assert!(
-            contents("[load]\nbcc = \"0.3\"\n")
-                .unwrap_err()
-                .contains("unknown field")
-        );
-        assert!(
-            contents("[[observe]]\nat = \"600 yd\"\n")
-                .unwrap_err()
-                .contains("observes nothing")
-        );
-        assert!(contents("[load]\nmass = \"140 gr\"\n[rifle]\nzero = \"100 yd +- 1\"\n").is_err());
+    fn with(files: &[&str], lines: &[&str]) -> Result<Spec, String> {
+        let names: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let lines: Vec<(String, String)> = lines
+            .iter()
+            .map(|l| (l.to_string(), "--fact".to_string()))
+            .collect();
+        gather(&names, &lines)
     }
 
     #[test]
@@ -1407,10 +916,16 @@ mod tests {
         assert!(At::parse("mach fast").is_err());
         assert!(At::parse("falling to -4").unwrap_err().contains("no unit"));
         assert!(At::parse("600 yd +- 1").is_err());
-        let o = parse_observation("elevation 3.9 mil +- 0.1 at 600 yd", Source::Set).unwrap();
+        let o = observation(
+            "elevation",
+            "3.9 mil +- 0.1",
+            "600 yd",
+            "elevation at 600 yd = 3.9 mil +- 0.1",
+            Source::Flag("--fact".into()),
+        )
+        .unwrap();
         assert_eq!(o.observed, Observed::Elevation);
-        assert!(parse_observation("elevation 3.9 mil", Source::Set).is_err());
-        assert!(parse_observation("speed 3 fps at 1 yd", Source::Set).is_err());
+        assert!(matches!(o.at, At::DistanceM(d, "yd") if (d - 548.64).abs() < 1e-9));
         let energy = |text: &str| match At::parse(text).unwrap() {
             At::Crossing(c) => c,
             at => panic!("{at:?}"),
@@ -1432,78 +947,46 @@ mod tests {
         assert!(At::parse("energy").unwrap_err().contains("give the value"));
         assert!(At::parse("energy 1000").unwrap_err().contains("no unit"));
         assert!(At::parse("energy 1000ft-lb+-5").is_err());
-        assert!(parse_observation("energy 900ft-lb at energy 1000ft-lb", Source::Set).is_err());
+        assert!(with(&[], &["energy at energy 1000ft-lb = 900ft-lb"]).is_err());
     }
 
     #[test]
     fn every_preset_reads() {
         for p in PRESETS {
-            read(&format!("@{}", p.name)).unwrap();
+            with(&[&format!("@{}", p.name)], &[]).unwrap();
         }
-        assert!(read("@nowhere").is_err());
+        assert!(with(&["@nowhere"], &[]).is_err());
     }
 
     #[test]
     fn std_is_level_calm_icao() {
-        let whole = read("@std").unwrap();
-        let mut parts = Vec::new();
-        for name in ["@level", "@calm", "@icao"] {
-            parts.extend(read(name).unwrap().entries);
-        }
-        // The same facts, in whatever order the tables are read.
-        let values = |e: &[Entry]| {
-            let mut v: Vec<_> = e
-                .iter()
+        let whole = with(&["@std"], &[]).unwrap();
+        let parts = with(&["@level", "@calm", "@icao"], &[]).unwrap();
+        let values = |s: &Spec| {
+            s.given
+                .values()
                 .map(|e| (e.key, format!("{:?}", e.value)))
-                .collect();
-            v.sort();
-            v
+                .collect::<Vec<_>>()
         };
-        assert_eq!(values(&whole.entries), values(&parts));
+        assert_eq!(values(&whole), values(&parts));
         assert!(
             whole
-                .entries
-                .iter()
+                .given
+                .values()
                 .all(|e| e.source == Source::Preset("std"))
         );
-    }
-
-    fn with(files: &[&str], set: &[&str], free: &[&str], drop: &[&str]) -> Result<Spec, String> {
-        let names: Vec<String> = files.iter().map(|s| s.to_string()).collect();
-        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-        gather(
-            &names,
-            &Changes {
-                set: list(set),
-                free: list(free),
-                drop: list(drop),
-                ..Default::default()
-            },
-        )
     }
 
     #[test]
     fn groups_cases_and_clashes() {
         // Presets ignore case, as units do.
-        assert!(read("@STD").is_ok() && read("@Icao").is_ok());
-        // --free weather frees every part of it the solver can find.
-        let spec = with(&["@std"], &[], &["weather"], &[]).unwrap();
+        assert!(with(&["@STD", "@Icao"], &[]).is_err());
+        assert!(with(&["@STD"], &[]).is_ok());
+        // drop weather drops every part of it the solver can find.
+        let spec = with(&["@std"], &["drop weather"]).unwrap();
         for key in [Key::Temperature, Key::StationPressure, Key::Humidity] {
             assert!(!spec.given.contains_key(&key), "{key:?}");
         }
-        // Freeing and dropping the same key clash, as setting and dropping do.
-        let e = with(
-            &["@std"],
-            &[],
-            &["weather.temperature"],
-            &["weather.temperature"],
-        );
-        assert_eq!(
-            e.unwrap_err(),
-            "weather.temperature is both --free and --drop"
-        );
-        let e = with(&["@std"], &[], &["weather"], &["weather.humidity"]);
-        assert_eq!(e.unwrap_err(), "weather.humidity is both --free and --drop");
         // "at" in any case, but not inside a word.
         assert_eq!(
             split_at_word("DISTANCE YD AT FAR ZERO"),
@@ -1514,11 +997,7 @@ mod tests {
             Some(("height", "at highest"))
         );
         assert_eq!(split_at_word("velocity attack"), None);
-        // Hints use the no-space style.
-        let e = with(&[], &["load.bc"], &[], &[]).unwrap_err();
-        assert!(e.ends_with("like load.bc=0.3lb/in2"), "{e}");
         assert!(AT_NAMES.contains("rising to -4in, falling to -4in"));
         assert!(AT_NAMES.ends_with("like energy 1000ft-lb"));
-        assert_eq!(Key::Drag.sample(), "G7");
     }
 }

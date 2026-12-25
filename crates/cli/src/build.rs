@@ -491,9 +491,7 @@ pub fn build_for_check(spec: &Spec) -> Result<Built, String> {
 
     let mut notes = Vec::new();
     if spec.given.contains_key(&Key::Altitude) && !spec.given.contains_key(&Key::SeaLevelPressure) {
-        notes.push(
-            "note        weather.altitude is used only with weather.sea_level_pressure".into(),
-        );
+        notes.push("weather.altitude is used only with weather.sea_level_pressure".into());
     }
 
     let mut observations: Vec<Fact<f64>> = Vec::new();
@@ -634,14 +632,14 @@ impl Built {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Changes, gather};
+    use crate::input::gather;
 
     fn set(items: &[&str]) -> Result<(), String> {
-        let changes = Changes {
-            set: items.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        };
-        check_limits(&gather(&[], &changes)?)
+        let lines: Vec<(String, String)> = items
+            .iter()
+            .map(|s| (s.replacen('=', " = ", 1), "--fact".to_string()))
+            .collect();
+        check_limits(&gather(&[], &lines)?)
     }
 
     #[test]
@@ -649,7 +647,7 @@ mod tests {
         let e = set(&["load.velocity=20000fps"]).unwrap_err();
         assert_eq!(
             e,
-            "load.velocity = \"20000fps\" (--set) is out of range: \
+            "load.velocity = \"20000fps\" (--fact) is out of range: \
              it must be from 3.2808 fps to 9842.5 fps"
         );
         let e = set(&["weather.station_pressure=1000kPa"]).unwrap_err();

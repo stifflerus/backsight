@@ -1,6 +1,0 @@
-# Remington core-lokt 30/30 
-[load]
-drag     = "G1"
-bc       = "0.193"            # lb/in², as published
-mass     = "150gr"
-velocity = "2390fps+-15"  
