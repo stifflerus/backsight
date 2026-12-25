@@ -1,0 +1,5 @@
+# Remington Core-Lokt 30-30
+load.drag     = G1
+load.bc       = 0.193         # lb/in², as published
+load.mass     = 150gr
+load.velocity = 2390fps +- 15

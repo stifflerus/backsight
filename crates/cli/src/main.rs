@@ -30,7 +30,8 @@ use std::process::ExitCode;
     name = "backsight",
     version,
     about = "Small arms exterior ballistics from what you know",
-    after_help = "Files are TOML. Names starting with @ are presets: see `backsight presets`.\n\
+    next_line_help = true,
+    after_help = "Files hold fact lines. Names starting with @ are presets (`backsight presets`).\n\
                   Anything not given is unknown. An answer that depends on a free one fails.\n\
                   dope, zero, mpbr, events and fit are recipes on `solve`; --explain shows how."
 )]
@@ -63,31 +64,19 @@ enum Command {
 
 #[derive(Args, Clone)]
 pub struct Inputs {
-    /// Problem files and @presets, merged; give each fact once
+    /// Fact files and @presets, read in order
     #[arg(required = true, value_name = "FILE|@PRESET")]
     pub files: Vec<String>,
-    /// A fact line, e.g. --fact "height at 100yd = 0in" (:= replaces)
+    /// A fact, e.g. "height at 100yd = 0in" (:= replaces)
     #[arg(long = "fact", value_name = "LINE")]
     pub fact: Vec<String>,
-    /// Give or replace a fact, e.g. --set load.bc=0.30lb/in2
-    #[arg(long = "set", value_name = "KEY=VALUE")]
-    pub set: Vec<String>,
-    /// Make a given fact unknown, e.g. --free load.bc (or --free wind)
-    #[arg(long = "free", value_name = "KEY")]
-    pub free: Vec<String>,
-    /// Remove a given value, e.g. --drop rifle.elevation
-    #[arg(long = "drop", value_name = "KEY")]
+    /// Forget a subject, e.g. load.bc, wind or "right at 100yd"
+    #[arg(long = "drop", value_name = "WHAT")]
     pub drop: Vec<String>,
-    /// Add an observation, e.g. --observe "elevation 3.9mil at 600yd"
-    #[arg(long = "observe", value_name = "MEASURE VALUE at WHERE")]
-    pub observe: Vec<String>,
-    /// Add a shot, e.g. --shot "moved changes rifle.elevation"
-    #[arg(long = "shot", value_name = "NAME changes KEY...")]
-    pub shot: Vec<String>,
-    /// Units for results: imperial or metric
+    /// Result units, imperial or metric
     #[arg(long, value_enum, default_value_t = Units::Imperial, hide_possible_values = true)]
     pub units: Units,
-    /// Angles to dial in: moa or mil [default: moa if imperial, else mil]
+    /// Dial angles in moa or mil [default: moa if imperial]
     #[arg(long, value_enum, hide_possible_values = true)]
     pub angle: Option<Angle>,
 }
@@ -113,7 +102,7 @@ pub struct Recipe {
 struct SolveArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// A question, e.g. --ask "distance yd at far zero"; repeat for more
+    /// A question, e.g. "distance yd at far zero"; repeatable
     #[arg(long = "ask", value_name = "QUESTION")]
     ask: Vec<String>,
 }
@@ -229,7 +218,10 @@ fn run(cli: Cli) -> Result<Printed, Failure> {
                 .problem()
                 .analyse()
                 .map_err(|e| report::no_solution(inputs.system(), &built, e))?;
-            Ok(report::check(inputs.system(), &spec, &built, &analysis).into())
+            Ok(Printed {
+                out: report::check(inputs.system(), &spec, &built, &analysis),
+                notes: report::notes_of(&spec, &built),
+            })
         }
         Command::Solve(args) => {
             let plan = commands::Plan {

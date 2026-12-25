@@ -119,10 +119,10 @@ fn run(args: &[&str]) -> Run {
 /// `solve` on the sample rifle and load in standard air, zeroed at `at`,
 /// with `rest`.
 fn zeroed_solve(at: &str, rest: &[&str]) -> Run {
-    let height = format!("height 0in at {at}");
-    let right = format!("right 0in at {at}");
-    let mut args = vec!["solve", "tikka.toml", "eldm-140.toml", "@std"];
-    args.extend(["--observe", &height, "--observe", &right]);
+    let height = format!("height at {at} = 0in");
+    let right = format!("right at {at} = 0in");
+    let mut args = vec!["solve", "tikka.facts", "eldm-140.facts", "@std"];
+    args.extend(["--fact", &height, "--fact", &right]);
     args.extend_from_slice(rest);
     run(&args)
 }
@@ -131,9 +131,9 @@ fn zeroed_solve(at: &str, rest: &[&str]) -> Run {
 fn std_solve(rest: &[&str]) -> Run {
     let mut args = vec![
         "solve",
-        "tikka.toml",
-        "eldm-140.toml",
-        "zero-100yd.toml",
+        "tikka.facts",
+        "eldm-140.facts",
+        "zero-100yd.facts",
         "@std",
     ];
     args.extend_from_slice(rest);
@@ -269,14 +269,14 @@ fn other_measures_can_be_asked_where_a_condition_holds() {
 fn questions_that_cannot_be_evaluated_are_errors() {
     run(&[
         "solve",
-        "tikka.toml",
+        "tikka.facts",
         "@std",
-        "--set",
-        "load.drag=G7",
-        "--set",
-        "load.bc=0.3",
-        "--set",
-        "load.velocity=2700fps",
+        "--fact",
+        "load.drag := G7",
+        "--fact",
+        "load.bc := 0.3",
+        "--fact",
+        "load.velocity := 2700fps",
         "--ask",
         "distance yd where energy=1000ft-lb",
     ])
@@ -306,10 +306,10 @@ fn an_inverse_question_matches_free_and_observe() {
     let found = asked.asked("wind.from_right mph where right=2in at 1000yd");
     assert!(found < 0.0, "{}", asked.out);
     let by_hand = std_solve(&[
-        "--free",
+        "--drop",
         "wind.from_right",
-        "--observe",
-        "right 2in+-0.001in at 1000yd",
+        "--fact",
+        "right at 1000yd = 2in+-0.001in",
     ])
     .ok();
     close(found, by_hand.number("wind.from_right"), 0.05);
@@ -328,10 +328,10 @@ fn an_inverse_question_finds_the_low_launch_angle() {
     // One search from the current aim finds the low arc; the high one needs
     // searches from other starting points (issue 45).
     let r = std_solve(&[
-        "--set",
-        "settings.max_time=300s",
-        "--set",
-        "load.bc=0.315+-0",
+        "--fact",
+        "settings.max_time := 300s",
+        "--fact",
+        "load.bc := 0.315+-0",
         "--ask",
         "rifle.elevation deg where height=0in at 600yd",
     ])
@@ -347,12 +347,12 @@ fn inverse_questions_agree_with_the_recipes() {
     let fitted = run(&[
         "fit",
         "bc",
-        "tikka.toml",
-        "eldm-140.toml",
-        "zero-100yd.toml",
+        "tikka.facts",
+        "eldm-140.facts",
+        "zero-100yd.facts",
         "@std",
-        "--observe",
-        "distance 1290yd+-0.1yd at subsonic",
+        "--fact",
+        "distance at subsonic = 1290yd+-0.1yd",
     ])
     .ok();
     let bc = asked.asked("load.bc where distance=1290yd at subsonic");
@@ -377,8 +377,8 @@ fn inverse_questions_agree_with_the_recipes() {
 #[test]
 fn an_inverse_question_reports_wide_and_unmet_answers() {
     let r = std_solve(&[
-        "--set",
-        "wind.from_right=5mph",
+        "--fact",
+        "wind.from_right := 5mph",
         "--ask",
         "load.velocity fps where right=-20in at 1000yd",
         "--ask",
@@ -398,8 +398,8 @@ fn an_inverse_question_reports_wide_and_unmet_answers() {
     // No velocity puts the bullet 2 in right against this wind: the
     // condition is a fact that cannot be met.
     std_solve(&[
-        "--set",
-        "wind.from_right=5mph",
+        "--fact",
+        "wind.from_right := 5mph",
         "--ask",
         "load.velocity fps where right=2in at 1000yd",
     ])

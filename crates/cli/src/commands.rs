@@ -7,23 +7,20 @@
 use crate::ask::{Answer, Ask, Asked, value_in};
 use crate::build::{self, Built};
 use crate::failure::Failure;
-use crate::input::{self, Changes, Key, ObservationIn, ShotIn, Source, Spec, split_shot};
+use crate::input::{self, Key, ObservationIn, ShotIn, Source, Spec, split_shot};
 use crate::lines::Printed;
 use crate::report::{self, System, Units, fixed};
 use crate::units::{self, Dim};
 use crate::{Inputs, Recipe};
 use backsight_core::{Quantity, Solution};
 
-/// What a command adds to the user's inputs.
+/// What a command adds to the user's inputs: fact lines, read after the
+/// user's, and questions.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     /// The command's name, shown as the source of what it adds.
     pub name: &'static str,
-    pub set: Vec<String>,
-    pub free: Vec<String>,
-    pub drop: Vec<String>,
-    pub observe: Vec<String>,
-    pub shots: Vec<String>,
+    pub facts: Vec<String>,
     pub asks: Vec<String>,
 }
 
@@ -35,55 +32,21 @@ pub struct Run<'a> {
     pub answers: Vec<(Ask, Answer)>,
 }
 
-fn key_of(set: &str) -> &str {
-    set.split_once('=').map_or(set, |(k, _)| k).trim()
-}
-
-/// The user's changes with the plan's added. Where both set the same key,
-/// the plan's value is used.
-pub fn changes(inputs: &Inputs, plan: &Plan) -> Changes {
-    let planned: Vec<&str> = plan.set.iter().map(|s| key_of(s)).collect();
-    let mut set: Vec<String> = inputs
-        .set
-        .iter()
-        .filter(|s| !planned.contains(&key_of(s)))
-        .cloned()
-        .collect();
-    set.extend(plan.set.iter().cloned());
-    let union = |mine: &[String], theirs: &[String]| {
-        let mut all = mine.to_vec();
-        all.extend(theirs.iter().filter(|t| !mine.contains(t)).cloned());
-        all
-    };
-    let mut observe: Vec<(String, String)> = inputs
-        .observe
-        .iter()
-        .map(|o| (o.clone(), "--observe".to_string()))
-        .collect();
-    observe.extend(
-        plan.observe
-            .iter()
-            .map(|o| (o.clone(), plan.name.to_string())),
-    );
+/// The lines read after the files, each with what gave it: the user's
+/// facts and drops, then the plan's.
+pub fn changes(inputs: &Inputs, plan: &Plan) -> Vec<(String, String)> {
     let from = |list: &[String], name: &str| -> Vec<(String, String)> {
-        list.iter().map(|o| (o.clone(), name.to_string())).collect()
+        list.iter().map(|l| (l.clone(), name.to_string())).collect()
     };
-    let mut shots = from(&inputs.shot, "--shot");
-    shots.extend(from(&plan.shots, plan.name));
-    Changes {
-        facts: from(&inputs.fact, "--fact"),
-        shots,
-        set,
-        free: union(&inputs.free, &plan.free),
-        freed_by_command: plan
-            .free
+    let mut lines = from(&inputs.fact, "--fact");
+    lines.extend(
+        inputs
+            .drop
             .iter()
-            .filter(|f| !inputs.free.contains(f))
-            .cloned()
-            .collect(),
-        drop: union(&inputs.drop, &plan.drop),
-        observe,
-    }
+            .map(|d| (format!("drop {d}"), "--drop".to_string())),
+    );
+    lines.extend(from(&plan.facts, plan.name));
+    lines
 }
 
 /// The user's inputs read and built, without the plan or solving: to see
@@ -163,8 +126,8 @@ fn ask_in(spec: &mut Spec, text: &str, system: System) -> Result<Ask, String> {
     if shot != 0 {
         return Err(format!(
             "--ask \"{}\": an input where a condition holds is asked of the first shot; \
-             for another, give the shot the condition with --observe and change the input \
-             with --shot",
+             for another, declare a shot that changes the input and give it the \
+             condition as a fact",
             ask.text
         ));
     }
@@ -216,7 +179,6 @@ fn quote(word: &str) -> String {
 
 /// The `solve` command a plan stands for.
 pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
-    let c = changes(inputs, plan);
     let mut words = vec!["backsight".to_string(), "solve".to_string()];
     words.extend(inputs.files.iter().map(|f| quote(f)));
     let mut option = |name: &str, values: &[String]| {
@@ -225,22 +187,9 @@ pub fn explain(inputs: &Inputs, plan: &Plan) -> String {
             words.push(quote(v));
         }
     };
-    // A value the command frees is only where the solver starts, and `solve`
-    // refuses a key that is both set and free, so leave it out.
-    let set: Vec<String> = c
-        .set
-        .iter()
-        .filter(|s| !c.freed_by_command.iter().any(|f| f == key_of(s)))
-        .cloned()
-        .collect();
-    option("--set", &set);
-    option("--free", &c.free);
-    option("--drop", &c.drop);
-    let shots: Vec<String> = c.shots.into_iter().map(|(s, _)| s).collect();
-    option("--shot", &shots);
-    let observed: Vec<String> = c.observe.into_iter().map(|(o, _)| o).collect();
-    option("--observe", &observed);
     option("--fact", &inputs.fact);
+    option("--drop", &inputs.drop);
+    option("--fact", &plan.facts);
     option("--ask", &plan.asks);
     if inputs.units == Units::Metric {
         words.push("--units".into());
@@ -380,10 +329,11 @@ pub fn zero(recipe: &Recipe, to: Option<&str>) -> Result<Printed, Failure> {
         let h = system.small_length();
         plan.asks
             .push(format!("elevation {} at {d}", system.angle.unit()));
-        plan.shots
-            .push("moved changes rifle.elevation rifle.azimuth".into());
-        plan.observe.push(format!("moved: height 0{h}+-0 at {d}"));
-        plan.observe.push(format!("moved: right 0{h}+-0 at {d}"));
+        plan.facts.extend([
+            "shot moved changes rifle.elevation rifle.azimuth".to_string(),
+            format!("moved: height at {d} = 0{h} +-0"),
+            format!("moved: right at {d} = 0{h} +-0"),
+        ]);
         plan.asks.extend(in_shot("moved", crossing_asks(system)));
     }
     if recipe.explain {
@@ -435,15 +385,16 @@ pub fn mpbr(recipe: &Recipe, vital: &str) -> Result<Printed, Failure> {
     }
     let plan = Plan {
         name: "mpbr",
-        shots: vec!["mpbr changes rifle.elevation".into()],
         // Met to a thousandth of the zone: exactly enough, and an exact fact
         // here can lead the search astray when much is free.
-        observe: vec![format!(
-            "mpbr: height {half}{unit}+-{}{unit} at highest",
-            half / 1000.0
-        )],
+        facts: vec![
+            "shot mpbr changes rifle.elevation".into(),
+            format!(
+                "mpbr: height at highest = {half}{unit} +- {}{unit}",
+                half / 1000.0
+            ),
+        ],
         asks: in_shot("mpbr", asks),
-        ..Default::default()
     };
     if recipe.explain {
         return Ok(explain(inputs, &plan).into());
@@ -518,7 +469,7 @@ pub fn fit(recipe: &Recipe, key: Key) -> Result<Printed, Failure> {
     let (spec, _) = facts(inputs)?;
     let plan = Plan {
         name: "fit",
-        free: vec![key.path().to_string()],
+        facts: vec![format!("drop {}", key.path())],
         ..Default::default()
     };
     if recipe.explain {

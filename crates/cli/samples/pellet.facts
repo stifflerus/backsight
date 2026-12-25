@@ -1,0 +1,5 @@
+# 22 caliber airgun pellet
+load.drag     = G1
+load.bc       = 0.024         # lb/in², as published
+load.mass     = 14.3gr
+load.velocity = 800fps +- 15

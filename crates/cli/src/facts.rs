@@ -59,8 +59,10 @@ pub fn parse(text: &str) -> Result<Line, String> {
     }
     let (subject, value, replace) = match line.split_once(":=") {
         Some((s, v)) => (s, v, true),
+        // A subject may hold a condition, `energy=1000ft-lb`; a value
+        // never holds an `=`.
         None => {
-            let (s, v) = line.split_once('=').expect("has =");
+            let (s, v) = line.rsplit_once('=').expect("has =");
             (s, v, false)
         }
     };
@@ -135,12 +137,9 @@ pub fn apply(spec: &mut Spec, text: &str, source: Source) -> Result<(), String> 
                     input::add(spec, entry)
                 }
             } else {
-                let (measure, place) = input::split_at_word(&subject).ok_or_else(|| {
-                    at(format!(
-                        "\"{subject}\" is neither a key nor a measure at a place, like \
-                         \"height at 100yd\""
-                    ))
-                })?;
+                // Not a measure at a place, so meant as a key.
+                let (measure, place) = input::split_at_word(&subject)
+                    .ok_or_else(|| at(input::unknown_key(&subject)))?;
                 let written = text.split_once('#').map_or(text, |(l, _)| l).trim();
                 let mut o: ObservationIn =
                     input::observation(measure.trim(), &value, place, written, source)?;
@@ -177,7 +176,9 @@ fn drop(spec: &mut Spec, text: &str, source: &Source) -> Result<(), String> {
              \"drop height at 100yd\""
         )
     };
-    let (measure, place) = input::split_at_word(subject).ok_or_else(usage)?;
+    // Not a measure at a place, so meant as a key.
+    let (measure, place) = input::split_at_word(subject)
+        .ok_or_else(|| format!("{source}: drop {text}: {}", input::unknown_key(subject)))?;
     // Any value will do: only the subject is compared.
     let observed = input::Observed::from_name(measure.trim()).ok_or_else(usage)?;
     let at = input::At::parse(place).map_err(|e| format!("{source}: drop {text}: {e}"))?;
@@ -302,6 +303,6 @@ mod tests {
         let s = spec(&["drop velocity at 1yd"]).unwrap();
         assert!(s.notes[0].contains("nothing to drop"), "{:?}", s.notes);
         let e = spec(&["drop nonsense"]).unwrap_err();
-        assert!(e.contains("name a key"), "{e}");
+        assert!(e.contains("unknown key nonsense"), "{e}");
     }
 }
