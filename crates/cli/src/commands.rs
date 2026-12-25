@@ -29,8 +29,8 @@ pub fn check_failed() -> bool {
     FAILED_CHECK.load(Ordering::Relaxed)
 }
 
-/// Whether a solved status fails the solve's own check: the data
-/// contradicts itself, or leaves an answer too vague to rely on.
+/// Whether a solved status fails the solve's own check: the closest fit
+/// misses some of the facts, or an answer is too vague to rely on.
 pub fn fails_check(status: Status) -> bool {
     matches!(status, Status::Inconsistent | Status::WeaklyDetermined)
 }

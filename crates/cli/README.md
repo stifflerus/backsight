@@ -60,7 +60,7 @@ Options for `table`:
 | `--show "COLUMN [UNIT]"` | A column; repeat for more. Columns: `elevation`, `windage` (what to dial, ± shown), `height`, `right` (position relative to the line of sight, ± shown), `velocity`, `mach`, `energy`, `time`. |
 | `--csv` | CSV, with the same rows as the text table and an uncertainty column after each value. |
 
-A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV.
+A table stops after the last row the bullet reaches within `settings.max_time`, and a note says which distances are left out. With `--csv` the note goes to standard error, not into the CSV, and so does the warning that a fit misses some of the facts or is weakly determined.
 
 ### Measures and places
 

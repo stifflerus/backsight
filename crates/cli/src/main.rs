@@ -212,6 +212,12 @@ fn table(args: TableArgs) -> Result<String, String> {
         let (table, note) = report::table(system, run.solution, &columns, range, args.csv)?;
         if args.csv {
             // Beside the CSV, not in it, so that the CSV stays readable.
+            if commands::fails_check(run.solution.status()) {
+                eprintln!(
+                    "warning: {}",
+                    report::status_line(system, run.built, run.solution)
+                );
+            }
             if let Some(note) = note {
                 eprintln!("note: {note}");
             }

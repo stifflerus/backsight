@@ -267,6 +267,28 @@ fn a_table_past_reach_keeps_the_rows_reached() {
 }
 
 #[test]
+fn a_csv_table_warns_like_the_text_table() {
+    let csv = |extra: &[&str]| {
+        let r = std_run("csv-warn", "table", &[extra, &["--csv"]].concat()).ok();
+        assert!(r.out.starts_with("distance_yd,"), "{}", r.out);
+        assert!(r.out.lines().all(|l| l.contains(',')), "{}", r.out);
+        r.err
+    };
+    // Each warning is the one the text table prints, kept out of the CSV.
+    for (extra, warning) in [
+        (["--set", "rifle.elevation=2mil"], "Does not fit"),
+        (["--set", "rifle.zero=5000yd"], "Weakly determined"),
+    ] {
+        std_run("csv-warn", "table", &extra).ok().line(warning, "");
+        let err = csv(&extra);
+        assert!(err.starts_with(&format!("warning: {warning}")), "{err}");
+    }
+    assert!(csv(&["--set", "rifle.elevation=2mil"]).contains("rifle.zero = \"100yd\""));
+    // Nothing to say about a sound fit.
+    assert_eq!(csv(&[]), "");
+}
+
+#[test]
 fn a_range_of_one_point_has_one_row() {
     let r = std_run("one-row", "table", &["--range", "0..0yd", "--csv"]).ok();
     assert_eq!(r.out.lines().count(), 2, "{}", r.out);

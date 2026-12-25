@@ -662,7 +662,7 @@ pub fn require_determined(spec: &Spec, solution: &Solution<f64>) -> Result<(), S
     Err(out.trim_end().to_string())
 }
 
-fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
+pub fn status_line(system: System, built: &Built, s: &Solution<f64>) -> String {
     let n = s.estimates().len();
     let m = s.residuals().len();
     let worst = s.worst().map(|w| w.normalized().abs());
