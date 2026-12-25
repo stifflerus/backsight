@@ -4,7 +4,7 @@ use crate::build::{Built, Label, name_of};
 use crate::input::{At, Key, Observed, Spec};
 use crate::units::{plain, to_unit, to_unit_difference};
 use backsight_core::{
-    Analysis, Constraint, Error, Event, MISSED_SIGMAS, Measure, Quantity, Solution, Status, Stopped,
+    Analysis, Error, Event, MISSED_SIGMAS, Measure, Quantity, Solution, Status, Stopped,
 };
 use clap::ValueEnum;
 use std::fmt::Write;
@@ -229,13 +229,6 @@ pub fn describe_label(l: &Label) -> String {
 }
 
 /// One line per constraint: what it is.
-fn constraint_name(built: &Built, index: usize) -> String {
-    match index.checked_sub(built.labels.len()) {
-        None => describe_label(&built.labels[index]),
-        Some(_) => "a prior".into(),
-    }
-}
-
 /// Whether the zero, as used, fixes `q` once the rest is known: its height
 /// fixes the elevation and its windage the azimuth.
 fn set_by_zero(q: Quantity, spec: &Spec) -> bool {
@@ -370,12 +363,12 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
             g.source
         ));
     }
-    let open: Vec<(Quantity, bool)> = built
-        .unknowns
+    let unknowns = built.unknowns();
+    let open: Vec<(Quantity, bool)> = unknowns
         .iter()
         .enumerate()
-        .filter(|&(i, _)| built.is_open(i))
-        .map(|(i, u)| (u.quantity, i < a.unknowns && a.is_free(i)))
+        .filter(|&(_, &q)| built.is_open(q))
+        .map(|(i, &q)| (q, i < a.unknowns && a.is_free(i)))
         .collect();
     if !built.drag_given {
         let _ = writeln!(
@@ -392,12 +385,12 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
         unknown_table(&mut out, "Unknown", &open, spec);
         out.push('\n');
     }
-    let priors = built.unknowns.len() - open.len();
+    let priors = unknowns.len() - open.len();
     let _ = writeln!(
         out,
         "Constraints  {} ({} observed{}, {} prior{})",
         a.constraints,
-        built.observations.len(),
+        built.observations().len(),
         if built.labels.iter().any(|l| l.zero) {
             " including the zero"
         } else {
@@ -413,7 +406,7 @@ pub fn check(spec: &Spec, built: &Built, a: &Analysis) -> String {
     } else {
         let free: Vec<_> = (0..a.unknowns)
             .filter(|&i| a.is_free(i))
-            .map(|i| built.unknowns[i].quantity)
+            .map(|i| unknowns[i])
             .collect();
         let _ = writeln!(out, "{}", free_line(a.free_count(), free.len()));
         std_tip(&mut out, &free);
@@ -493,12 +486,16 @@ pub fn not_reached(max_time_s: f64) -> String {
 fn unreached(system: System, built: &Built) -> Vec<(String, String)> {
     let problem = built.problem();
     built
-        .observations
+        .observations()
         .iter()
         .zip(&built.labels)
-        .filter(|(o, _)| problem.model(o.at, o.measure) == Err(Error::NotReached))
-        .filter_map(|(o, l)| {
-            let did = what_it_did(system, built, o.at)?;
+        .filter_map(|(o, l)| match o.subject {
+            backsight_core::Subject::Measure(m, at) => Some((m, at, l)),
+            backsight_core::Subject::Input(_) => None,
+        })
+        .filter(|&(m, at, _)| problem.model(at, m) == Err(Error::NotReached))
+        .filter_map(|(_, at, l)| {
+            let did = what_it_did(system, built, at)?;
             Some((format!("{} ({})", l.text, l.source), did))
         })
         .collect()
@@ -587,9 +584,9 @@ fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, St
     fit.residuals()
         .iter()
         .filter(|r| r.normalized().abs() > MISSED_SIGMAS)
-        .filter_map(|r| match r.constraint {
-            Constraint::Observation(i) => {
-                let (o, l) = (&built.observations[i], &built.labels[i]);
+        .map(|r| match built.given_of(r.fact) {
+            None => {
+                let (o, l) = (&built.facts[r.fact], &built.labels[r.fact]);
                 let (unit, _) = system.observed_unit(l.observed);
                 let did = format!(
                     "{}: {}, not {} ({})",
@@ -598,22 +595,20 @@ fn missed(system: System, built: &Built, fit: &Solution<f64>) -> Vec<(String, St
                     crate::ask::value_text(o.value, unit),
                     off(r.normalized())
                 );
-                Some((format!("{} ({})", l.text, l.source), did))
+                (format!("{} ({})", l.text, l.source), did)
             }
-            Constraint::Prior(i) => {
-                let u = &built.unknowns[i];
-                let g = built.given.iter().find(|g| g.quantity == u.quantity)?;
-                let name = name_of(u.quantity);
-                let value = fit.estimates()[i].value;
-                Some((
+            Some(g) => {
+                let name = name_of(g.quantity);
+                let value = g.value + r.misfit;
+                (
                     format!("{name} \"{}\" ({})", g.text, g.source),
                     format!(
                         "{name}: {}, not {} ({})",
-                        format_quantity(system, u.quantity, value, None),
-                        format_quantity(system, u.quantity, g.value, None),
+                        format_quantity(system, g.quantity, value, None),
+                        format_quantity(system, g.quantity, g.value, None),
                         off(r.normalized())
                     ),
-                ))
+                )
             }
         })
         .collect()
@@ -861,22 +856,19 @@ pub fn solve(system: System, spec: &Spec, built: &Built, s: &Solution<f64>) -> S
             let _ = writeln!(out, "               {pair}");
         }
     }
-    let defaults: Vec<_> = s
-        .residuals()
+    let defaults: Vec<_> = built
+        .labels
         .iter()
-        .enumerate()
-        .filter(|(_, r)| r.default_sigma)
-        .map(|(i, r)| {
-            let (unit, places) = match built.labels.get(i) {
-                Some(l) => system.observed_unit(l.observed),
-                None => ("", 3),
-            };
+        .zip(built.observations())
+        .filter(|(l, _)| l.default_sigma)
+        .map(|(l, f)| {
+            let (unit, places) = system.observed_unit(l.observed);
             format!(
                 "±{:.*} {} on {}",
                 places + 1,
-                to_unit_difference(r.sigma, unit),
+                to_unit_difference(f.sigma, unit),
                 unit,
-                constraint_name(built, i)
+                describe_label(l)
             )
         })
         .collect();

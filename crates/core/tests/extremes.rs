@@ -26,13 +26,40 @@ fn zeroed() -> Shot<'static, f64> {
     s
 }
 
+fn zero(distance: f64) -> Fact<f64> {
+    Fact::measure(Event::distance(distance), Measure::HeightM, 0.0)
+}
+
+/// `facts`, then every other input of `p` fixed at the shot's value, except
+/// those in `unknown`.
+fn fixing(p: &Problem<f64>, unknown: &[Quantity], facts: &[Fact<f64>]) -> Vec<Fact<f64>> {
+    let mut out = facts.to_vec();
+    for q in Quantity::ALL {
+        let told = facts.iter().any(|f| f.subject == Subject::Input(q));
+        if !told
+            && !unknown.contains(&q)
+            && let Ok(v) = p.value(q)
+        {
+            out.push(Fact::exact(q, v));
+        }
+    }
+    out
+}
+
+fn estimate(sol: &Solution<f64>, q: Quantity) -> Estimate<f64> {
+    *sol.estimate(q).unwrap()
+}
+
+use Quantity::{
+    BallisticCoefficientKgM2 as Bc, ElevationRad as Elevation, MuzzleVelocityMps as Velocity,
+    SightHeightM, TemperatureK,
+};
+
 /// Solves for elevation alone, from a zero at `distance`.
 fn zero_by_solver(shot: Shot<'static, f64>, distance: f64) -> f64 {
-    let obs = [Observation::zero(distance)];
-    let unknowns = [Unknown::new(Quantity::ElevationRad)];
     let mut p = Problem::new(shot);
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[Elevation], &[zero(distance)]);
+    p.facts = &facts;
     p.solve().unwrap().estimates()[0].value
 }
 
@@ -144,11 +171,9 @@ fn zeros_out_of_reach_are_errors() {
     let mut slow = load();
     slow.muzzle_velocity_mps = units::feet_per_second(50.0);
     assert!(slow.zero_elevation(units::yards(100.0), 0.0).is_err());
-    let obs = [Observation::zero(units::yards(100.0))];
-    let unknowns = [Unknown::new(Quantity::ElevationRad)];
     let mut p = Problem::new(slow);
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[Elevation], &[zero(units::yards(100.0))]);
+    p.facts = &facts;
     assert!(p.solve().is_err());
 }
 
@@ -296,25 +321,21 @@ fn very_tight_data_gives_a_correspondingly_tight_answer() {
     let v100 = truth.at_distance(units::yards(100.0)).unwrap().speed_mps();
     for sigma in [1.0, 0.01, 1e-4] {
         let obs = [
-            Observation::zero(units::yards(100.0)),
-            Observation::new(
+            zero(units::yards(100.0)),
+            Fact::measure(
                 Event::distance(units::yards(100.0)),
                 Measure::SpeedMps,
                 v100,
             )
             .with_sigma(sigma),
         ];
-        let unknowns = [
-            Unknown::new(Quantity::ElevationRad),
-            Unknown::new(Quantity::MuzzleVelocityMps),
-        ];
         let mut s = zeroed();
         s.muzzle_velocity_mps = 800.0;
         let mut p = Problem::new(s);
-        p.observations = &obs;
-        p.unknowns = &unknowns;
+        let facts = fixing(&p, &[Elevation, Velocity], &obs);
+        p.facts = &facts;
         let sol = p.solve().unwrap();
-        let v = &sol.estimates()[1];
+        let v = estimate(&sol, Velocity);
         close(v.value, truth.muzzle_velocity_mps, 1e-6 + sigma);
         assert!(v.sigma < 1.5 * sigma, "{} for σ {sigma}", v.sigma);
     }
@@ -324,22 +345,18 @@ fn very_tight_data_gives_a_correspondingly_tight_answer() {
 fn the_same_observation_twice_shrinks_the_uncertainty_by_root_two() {
     let truth = zeroed();
     let v100 = truth.at_distance(units::yards(100.0)).unwrap().speed_mps();
-    let speed = Observation::new(
+    let speed = Fact::measure(
         Event::distance(units::yards(100.0)),
         Measure::SpeedMps,
         v100,
     )
     .with_sigma(1.0);
     let sigma = |n: usize| {
-        let obs = [Observation::zero(units::yards(100.0)), speed, speed];
-        let unknowns = [
-            Unknown::new(Quantity::ElevationRad),
-            Unknown::new(Quantity::MuzzleVelocityMps),
-        ];
+        let obs = [zero(units::yards(100.0)), speed, speed];
         let mut p = Problem::new(zeroed());
-        p.observations = &obs[..1 + n];
-        p.unknowns = &unknowns;
-        p.solve().unwrap().estimates()[1].sigma
+        let facts = fixing(&p, &[Elevation, Velocity], &obs[..1 + n]);
+        p.facts = &facts;
+        estimate(&p.solve().unwrap(), Velocity).sigma
     };
     close(sigma(1) / sigma(2), 2.0_f64.sqrt(), 0.01);
 }
@@ -348,17 +365,13 @@ fn the_same_observation_twice_shrinks_the_uncertainty_by_root_two() {
 fn conflicting_observations_at_one_place_have_no_solution() {
     let at = Event::distance(units::yards(100.0));
     let obs = [
-        Observation::zero(units::yards(100.0)),
-        Observation::new(at, Measure::SpeedMps, units::feet_per_second(2600.0)).with_sigma(0.3),
-        Observation::new(at, Measure::SpeedMps, units::feet_per_second(2500.0)).with_sigma(0.3),
-    ];
-    let unknowns = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::MuzzleVelocityMps),
+        zero(units::yards(100.0)),
+        Fact::measure(at, Measure::SpeedMps, units::feet_per_second(2600.0)).with_sigma(0.3),
+        Fact::measure(at, Measure::SpeedMps, units::feet_per_second(2500.0)).with_sigma(0.3),
     ];
     let mut p = Problem::new(zeroed());
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[Elevation, Velocity], &obs);
+    p.facts = &facts;
     let no_better = Error::NoSolution(Stopped::NoImprovement);
     assert_eq!(p.solve().err(), Some(no_better));
     let sol = p.closest().unwrap();
@@ -369,22 +382,22 @@ fn conflicting_observations_at_one_place_have_no_solution() {
 
 #[test]
 fn more_observations_than_the_limit_are_refused() {
-    let one = Observation::zero(units::yards(100.0));
+    let one = zero(units::yards(100.0));
     let obs = [one; problem::MAX_OBSERVATIONS + 1];
     let mut p = Problem::new(zeroed());
-    p.observations = &obs;
+    let too_many = fixing(&p, &[], &obs);
+    p.facts = &too_many;
     assert!(matches!(p.solve(), Err(Error::InvalidInput(_))));
-    p.observations = &obs[..problem::MAX_OBSERVATIONS];
+    let facts = fixing(&p, &[], &obs[..problem::MAX_OBSERVATIONS]);
+    p.facts = &facts;
     assert!(p.solve().is_ok());
 }
 
 #[test]
 fn predictions_past_the_end_are_not_reached() {
-    let obs = [Observation::zero(units::yards(100.0))];
-    let unknowns = [Unknown::new(Quantity::ElevationRad)];
     let mut p = Problem::new(load());
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[Elevation], &[zero(units::yards(100.0))]);
+    p.facts = &facts;
     let sol = p.solve().unwrap();
     for event in [
         Event::distance(1e9),
@@ -402,10 +415,10 @@ fn predictions_past_the_end_are_not_reached() {
 fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
     // The same speed, to a thousandth of a foot per second, from 10 to 220 yd:
     // no bullet holds its speed like that, so no fit can come close.
-    let mut obs = vec![Observation::zero(units::yards(100.0))];
+    let mut obs = vec![zero(units::yards(100.0))];
     for i in 1..=22 {
         obs.push(
-            Observation::new(
+            Fact::measure(
                 Event::distance(units::yards(10.0 * i as f64)),
                 Measure::SpeedMps,
                 units::feet_per_second(2600.0),
@@ -413,22 +426,14 @@ fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
             .with_sigma(units::feet_per_second(0.001)),
         );
     }
-    let unknowns = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::MuzzleVelocityMps),
-    ];
     let mut p = Problem::new(zeroed());
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[Elevation, Velocity], &obs);
+    p.facts = &facts;
     assert!(matches!(p.solve(), Err(Error::NoSolution(_))));
     let sol = p.closest().unwrap();
     // The worst misfit is an end of the run, by far more than MISSED_SIGMAS.
     let worst = sol.worst().unwrap();
-    assert!(
-        matches!(worst.constraint, Constraint::Observation(1 | 22)),
-        "{:?}",
-        worst.constraint
-    );
+    assert!(matches!(worst.fact, 1 | 22), "{:?}", worst.fact);
     assert!(worst.normalized().abs() > 1e4, "{}", worst.normalized());
     // The fitted velocity matches the middle of the run, near 2600 fps there.
     let mid = sol
@@ -442,27 +447,23 @@ fn tight_data_that_cannot_all_be_true_still_has_a_closest_fit() {
     );
 }
 
-/// Solves `unknowns` from `obs`, starting from `start`.
-fn solve_from<'a>(
+/// Solves `unknowns` from `obs`, starting from `start`, with every other
+/// input fixed there.
+fn solve_from(
     start: Shot<'static, f64>,
-    obs: &'a [Observation<f64>],
-    unknowns: &'a [Unknown<f64>],
-) -> Solution<'a, f64> {
+    obs: &[Fact<f64>],
+    unknowns: &[Quantity],
+) -> Solution<'static, f64> {
+    let facts = fixing(&Problem::new(start), unknowns, obs).leak();
     let mut p = Problem::new(start);
-    p.observations = obs;
-    p.unknowns = unknowns;
+    p.facts = facts;
     p.solve().unwrap()
 }
 
 #[test]
 fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
-    let obs = |yards: f64| {
-        [Observation::zero(units::yards(yards)).with_sigma(units::inches(0.0036 * yards))]
-    };
-    let unknowns = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::MuzzleVelocityMps),
-    ];
+    let obs = |yards: f64| [zero(units::yards(yards)).with_sigma(units::inches(0.0036 * yards))];
+    let unknowns = [Elevation, Velocity];
     // Elevation alone is determined at 2000 yd.
     let far = obs(2000.0);
     let sol = solve_from(load(), &far, &unknowns[..1]);
@@ -471,8 +472,8 @@ fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
     assert!((30.0..45.0).contains(&mil), "{mil}");
     // At 5000 yd, a 15 fps uncertainty in velocity makes elevation weak.
     let prior = [
-        Observation::zero(units::yards(5000.0)).with_sigma(units::inches(18.0)),
-        Observation::new(
+        zero(units::yards(5000.0)).with_sigma(units::inches(18.0)),
+        Fact::measure(
             Event::distance(0.0),
             Measure::SpeedMps,
             load().muzzle_velocity_mps,
@@ -481,36 +482,35 @@ fn a_two_thousand_yard_zero_is_determined_and_five_thousand_is_weak() {
     ];
     let sol = solve_from(load(), &prior, &unknowns);
     assert_eq!(sol.status(), Status::WeaklyDetermined);
-    assert!(sol.estimates()[0].weak);
+    assert!(estimate(&sol, Elevation).weak);
 }
 
 #[test]
 fn observations_at_the_muzzle_fix_sight_height_and_velocity() {
     let truth = load();
     let obs = [
-        Observation::zero(units::yards(100.0)),
-        Observation::new(
+        zero(units::yards(100.0)),
+        Fact::measure(
             Event::distance(0.0),
             Measure::HeightM,
             -truth.sight_height_m,
         ),
-        Observation::new(
+        Fact::measure(
             Event::distance(0.0),
             Measure::SpeedMps,
             units::feet_per_second(2700.0),
         ),
     ];
-    let unknowns = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::SightHeightM),
-        Unknown::new(Quantity::MuzzleVelocityMps),
-    ];
     let mut start = load();
     start.sight_height_m = 0.02;
-    let sol = solve_from(start, &obs, &unknowns);
-    close(sol.estimates()[1].value, truth.sight_height_m, 1e-9);
+    let sol = solve_from(start, &obs, &[Elevation, SightHeightM, Velocity]);
     close(
-        sol.estimates()[2].value,
+        estimate(&sol, SightHeightM).value,
+        truth.sight_height_m,
+        1e-9,
+    );
+    close(
+        estimate(&sol, Velocity).value,
         units::feet_per_second(2700.0),
         1e-6,
     );
@@ -522,26 +522,26 @@ fn bc_and_velocity_from_a_time_and_a_speed_downrange() {
     let at = units::yards(700.0);
     let p = truth.at_distance(at).unwrap();
     let obs = [
-        Observation::zero(units::yards(100.0)),
-        Observation::new(Event::distance(at), Measure::TimeS, p.time_s),
-        Observation::new(Event::distance(at), Measure::SpeedMps, p.speed_mps()),
+        zero(units::yards(100.0)),
+        Fact::measure(Event::distance(at), Measure::TimeS, p.time_s),
+        Fact::measure(Event::distance(at), Measure::SpeedMps, p.speed_mps()),
     ];
-    let unknowns = [
-        Unknown::new(Quantity::ElevationRad),
-        Unknown::new(Quantity::BallisticCoefficientKgM2),
-        Unknown::new(Quantity::MuzzleVelocityMps),
-    ];
+    let unknowns = [Elevation, Bc, Velocity];
     let mut start = zeroed();
     start.muzzle_velocity_mps = 800.0;
     start.drag = Drag::table(&G7, BallisticCoefficient::from_lb_in2(0.25));
     let sol = solve_from(start, &obs, &unknowns);
     assert_eq!(sol.status(), Status::Determined);
     close(
-        sol.estimates()[1].value,
+        estimate(&sol, Bc).value,
         BallisticCoefficient::from_lb_in2(0.315).kg_m2(),
         1e-3,
     );
-    close(sol.estimates()[2].value, truth.muzzle_velocity_mps, 1e-4);
+    close(
+        estimate(&sol, Velocity).value,
+        truth.muzzle_velocity_mps,
+        1e-4,
+    );
 }
 
 #[test]
@@ -556,19 +556,18 @@ fn temperature_from_a_long_range_drop() {
         .unwrap()
         .elevation_correction_rad()
         .unwrap();
-    let obs = [Observation::new(
+    let obs = [Fact::measure(
         Event::distance(at),
         Measure::ElevationCorrectionRad,
         drop,
     )];
-    let unknowns = [Unknown::new(Quantity::TemperatureK).with_guess(288.15)];
     let mut p = Problem::new(truth);
     p.weather = Some(Weather {
         temperature_k: 288.15,
         ..hot
     });
-    p.observations = &obs;
-    p.unknowns = &unknowns;
+    let facts = fixing(&p, &[TemperatureK], &obs);
+    p.facts = &facts;
     let sol = p.solve().unwrap();
     close(sol.estimates()[0].value, 308.15, 1e-3);
 }
